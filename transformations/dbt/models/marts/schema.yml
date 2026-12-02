@@ -1,0 +1,26 @@
+version: 2
+
+models:
+  - name: mart_hourly_demand
+    description: "Incrementally maintained hourly taxi demand & revenue mart."
+    columns:
+      - name: pickup_hour
+        tests: [not_null]
+      - name: pu_location_id
+        tests: [not_null]
+      - name: trip_count
+        tests: [not_null]
+
+  - name: mart_revenue_summary
+    description: "Daily revenue summary by payment method and airport flag."
+    columns:
+      - name: trip_date
+        tests: [not_null]
+      - name: payment_method_name
+        tests: [not_null]
+
+  - name: mart_weather_impact
+    description: "Weather condition impact on trip volume, fare, speed, and tips."
+    columns:
+      - name: weather_condition
+        tests: [not_null]

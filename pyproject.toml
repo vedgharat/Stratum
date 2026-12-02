@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stratum-lakehouse"
+version = "0.1.0"
+description = "Stratum Production-Grade Distributed Lakehouse Platform"
+requires-python = ">=3.11"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "pydantic>=2.10,<3.0",
+    "requests>=2.32,<3.0",
+    "pyyaml>=6.0,<7.0",
+    "psycopg2-binary>=2.9,<3.0",
+    "boto3>=1.35,<2.0",
+    "prometheus-client>=0.21,<1.0",
+    "tenacity>=9.0,<10.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3,<9.0",
+    "pytest-asyncio>=0.24,<1.0",
+    "httpx>=0.28,<1.0",
+    "testcontainers>=4.9,<5.0",
+    "ruff>=0.9,<1.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra -q"
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"

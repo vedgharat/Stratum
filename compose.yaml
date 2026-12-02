@@ -1,0 +1,238 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: stratum-postgres
+    profiles: ["core", "full"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-stratum}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-stratum_pg_secret_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-stratum_platform}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infrastructure/postgres/init-databases.sql:/docker-entrypoint-initdb.d/01-init-databases.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-stratum} -d ${POSTGRES_DB:-stratum_platform}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    restart: unless-stopped
+    networks:
+      - stratum-net
+
+  minio:
+    image: ghcr.io/coollabsio/minio:latest
+    container_name: stratum-minio
+    profiles: ["core", "full"]
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-stratum_minio_admin}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-stratum_minio_secret_change_me}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    restart: unless-stopped
+    networks:
+      - stratum-net
+
+  minio-init:
+    image: amazon/aws-cli:2.22.35
+    container_name: stratum-minio-init
+    profiles: ["core", "full"]
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-stratum_minio_admin}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-stratum_minio_secret_change_me}
+      AWS_DEFAULT_REGION: ${S3_REGION:-us-east-1}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+      S3_BUCKET_WAREHOUSE: ${S3_BUCKET_WAREHOUSE:-lakehouse}
+      S3_BUCKET_QUARANTINE: ${S3_BUCKET_QUARANTINE:-quarantine}
+      S3_BUCKET_CHECKPOINTS: ${S3_BUCKET_CHECKPOINTS:-checkpoints}
+      S3_BUCKET_BACKUPS: ${S3_BUCKET_BACKUPS:-backups}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        for b in "$$S3_BUCKET_WAREHOUSE" "$$S3_BUCKET_QUARANTINE" "$$S3_BUCKET_CHECKPOINTS" "$$S3_BUCKET_BACKUPS"; do
+          aws --endpoint-url "$$S3_ENDPOINT" s3api head-bucket --bucket "$$b" 2>/dev/null || \
+            aws --endpoint-url "$$S3_ENDPOINT" s3 mb "s3://$$b"
+        done
+        echo "S3 buckets verified."
+    restart: "no"
+    networks:
+      - stratum-net
+
+  nessie:
+    image: ghcr.io/projectnessie/nessie:0.102.5
+    container_name: stratum-nessie
+    profiles: ["core", "full"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NESSIE_VERSION_STORE_TYPE: JDBC
+      NESSIE_VERSION_STORE_PERSIST_JDBC_DATASOURCE: postgresql
+      QUARKUS_DATASOURCE_POSTGRESQL_JDBC_URL: jdbc:postgresql://postgres:5432/nessie
+      QUARKUS_DATASOURCE_POSTGRESQL_USERNAME: ${POSTGRES_USER:-stratum}
+      QUARKUS_DATASOURCE_POSTGRESQL_PASSWORD: ${POSTGRES_PASSWORD:-stratum_pg_secret_change_me}
+      QUARKUS_HTTP_PORT: 19120
+      QUARKUS_MANAGEMENT_PORT: 9000
+    ports:
+      - "19120:19120"
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/19120 && printf 'GET /api/v2/config HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    restart: unless-stopped
+    networks:
+      - stratum-net
+
+  spark-master:
+    build:
+      context: .
+      dockerfile: infrastructure/spark/Dockerfile
+    image: stratum/spark:3.5.5-iceberg
+    container_name: stratum-spark-master
+    profiles: ["core", "full"]
+    depends_on:
+      nessie:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      SPARK_MODE: master
+      SPARK_MASTER_HOST: spark-master
+      SPARK_MASTER_PORT: 7077
+      SPARK_MASTER_WEBUI_PORT: 8080
+      SPARK_MASTER_URL: ${SPARK_MASTER_URL:-spark://spark-master:7077}
+      SPARK_SHUFFLE_PARTITIONS: ${SPARK_SHUFFLE_PARTITIONS:-8}
+      NESSIE_URI: ${NESSIE_URI:-http://nessie:19120/api/v2}
+      NESSIE_DEFAULT_REF: ${NESSIE_DEFAULT_REF:-main}
+      NESSIE_WAREHOUSE_URI: ${NESSIE_WAREHOUSE_URI:-s3a://lakehouse/warehouse}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-stratum_minio_admin}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-stratum_minio_secret_change_me}
+    ports:
+      - "7077:7077"
+      - "8081:8080"
+    volumes:
+      - .:/opt/stratum
+      - spark_checkpoints:/opt/spark/checkpoints
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080 >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+    restart: unless-stopped
+    networks:
+      - stratum-net
+
+  spark-worker:
+    image: stratum/spark:3.5.5-iceberg
+    profiles: ["core", "full"]
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    environment:
+      SPARK_MODE: worker
+      SPARK_MASTER_URL: ${SPARK_MASTER_URL:-spark://spark-master:7077}
+      SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-2}
+      SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-1280m}
+      SPARK_WORKER_WEBUI_PORT: 8081
+      SPARK_SHUFFLE_PARTITIONS: ${SPARK_SHUFFLE_PARTITIONS:-8}
+      NESSIE_URI: ${NESSIE_URI:-http://nessie:19120/api/v2}
+      NESSIE_DEFAULT_REF: ${NESSIE_DEFAULT_REF:-main}
+      NESSIE_WAREHOUSE_URI: ${NESSIE_WAREHOUSE_URI:-s3a://lakehouse/warehouse}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-stratum_minio_admin}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-stratum_minio_secret_change_me}
+    volumes:
+      - .:/opt/stratum
+      - spark_checkpoints:/opt/spark/checkpoints
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8081 >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 1792M
+    restart: unless-stopped
+    networks:
+      - stratum-net
+
+  trino:
+    image: trinodb/trino:468
+    container_name: stratum-trino
+    profiles: ["core", "full"]
+    depends_on:
+      nessie:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      NESSIE_URI_V1: ${NESSIE_URI_V1:-http://nessie:19120/api/v1}
+      NESSIE_DEFAULT_REF: ${NESSIE_DEFAULT_REF:-main}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-stratum_minio_admin}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-stratum_minio_secret_change_me}
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./infrastructure/trino/config.properties:/etc/trino/config.properties:ro
+      - ./infrastructure/trino/jvm.config:/etc/trino/jvm.config:ro
+      - ./infrastructure/trino/node.properties:/etc/trino/node.properties:ro
+      - ./infrastructure/trino/access-control.properties:/etc/trino/access-control.properties:ro
+      - ./infrastructure/trino/rules.json:/etc/trino/rules.json:ro
+      - ./infrastructure/trino/catalog/nessie.properties:/etc/trino/catalog/nessie.properties:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/v1/info | grep -q '\"starting\":false'"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+    deploy:
+      resources:
+        limits:
+          memory: 1792M
+    restart: unless-stopped
+    networks:
+      - stratum-net
+
+volumes:
+  postgres_data:
+  minio_data:
+  spark_checkpoints:
+
+networks:
+  stratum-net:
+    name: stratum-net
+    driver: bridge

@@ -1,0 +1,60 @@
+{
+  "catalogs": [
+    {
+      "user": "admin|data_engineer|trino|dbt",
+      "allow": "all"
+    },
+    {
+      "user": "data_analyst|superset",
+      "catalog": "nessie",
+      "allow": "read-only"
+    },
+    {
+      "user": "viewer",
+      "catalog": "nessie",
+      "allow": "read-only"
+    },
+    {
+      "user": "data_analyst|viewer|superset",
+      "catalog": "system",
+      "allow": "read-only"
+    }
+  ],
+  "schemas": [
+    {
+      "user": "admin|data_engineer|trino|dbt",
+      "owner": true
+    },
+    {
+      "user": "data_analyst|superset",
+      "schema": "bronze|silver|gold|smoke",
+      "owner": false
+    },
+    {
+      "user": "viewer",
+      "schema": "gold",
+      "owner": false
+    }
+  ],
+  "tables": [
+    {
+      "user": "admin|data_engineer|trino|dbt",
+      "privileges": ["SELECT", "INSERT", "DELETE", "UPDATE", "OWNERSHIP", "GRANT_SELECT"]
+    },
+    {
+      "user": "data_analyst|superset",
+      "schema": "bronze|silver|gold|smoke",
+      "privileges": ["SELECT"]
+    },
+    {
+      "user": "viewer",
+      "schema": "gold",
+      "privileges": ["SELECT"]
+    },
+    {
+      "user": "data_analyst|viewer|superset",
+      "catalog": "system",
+      "privileges": ["SELECT"]
+    }
+  ]
+}

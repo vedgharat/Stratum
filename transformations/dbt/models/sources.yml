@@ -1,0 +1,12 @@
+version: 2
+
+sources:
+  - name: silver
+    schema: silver
+    tables:
+      - name: taxi_trips_clean
+        description: "Cleaned, deduplicated, enriched Silver taxi trips Iceberg table."
+      - name: taxi_zones_clean
+        description: "Standardized NYC TLC taxi zones."
+      - name: weather_hourly_clean
+        description: "Hourly NYC weather observations."

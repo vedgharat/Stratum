@@ -1,0 +1,39 @@
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# dbt
+transformations/dbt/target/
+transformations/dbt/dbt_packages/
+transformations/dbt/logs/
+
+# Airflow
+orchestration/logs/
+orchestration/plugins/__pycache__/
+
+# Local data & scratch
+data/raw/*.parquet
+data/raw/*.csv
+data/raw/*.json
+*.db
+*.sqlite
+.DS_Store
+*.log

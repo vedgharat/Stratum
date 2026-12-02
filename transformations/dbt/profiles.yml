@@ -1,0 +1,13 @@
+stratum_trino:
+  target: dev
+  outputs:
+    dev:
+      type: trino
+      method: none
+      user: dbt
+      database: "{{ env_var('TRINO_CATALOG', 'nessie') }}"
+      host: "{{ env_var('TRINO_HOST', 'trino') }}"
+      port: "{{ env_var('TRINO_PORT', '8080') | int }}"
+      schema: gold
+      threads: 2
+      http_scheme: http
