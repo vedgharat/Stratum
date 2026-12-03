@@ -95,8 +95,9 @@ def runs(dag: str, user: SignedIn, limit: PAGE_LIMIT = 25, offset: OFFSET = 0) -
 def run_pipeline(dag: str, data: Trigger, request: Request, user: Engineer) -> Any:
     if dag not in {"taxi_batch", "taxi_backfill", "iceberg_maintenance", "metadata_sync", "pipeline_health", "dbt_marts"}:
         raise HTTPException(404, "Pipeline is outside the managed catalog.")
-    if dag == "iceberg_maintenance" and data.conf.get("action") == "rollback" and user.role != Role.ADMIN:
-        raise HTTPException(403, "Only administrators can roll back a table.")
+    if (dag == "iceberg_maintenance" and user.role != Role.ADMIN
+            and data.conf.get("action") in ("rollback", "expire_metadata")):
+        raise HTTPException(403, "Only administrators can roll back a table or expire snapshot metadata.")
     response = airflow("POST", f"dags/{path_component(dag)}/dagRuns", json={"conf": data.conf}).json()
     with transaction() as cursor:
         audit(cursor, user.username, "run_pipeline", dag, request.state.correlation_id)

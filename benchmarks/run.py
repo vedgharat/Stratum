@@ -36,11 +36,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rows", type=int, default=100_000)
     parser.add_argument("--output", type=Path, default=Path("benchmarks/results"))
+    parser.add_argument("--raw-dir", type=Path, help="Fixture directory inside the mounted project")
     parser.add_argument("--query-runs", type=int, default=5)
     options = parser.parse_args()
     if options.rows < 1 or options.query_runs < 1:
         parser.error("--rows and --query-runs must be positive")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    root = Path(__file__).resolve().parents[1]
+    raw_dir = options.raw_dir or Path("data/raw/synthetic/benchmarks") / stamp
+    if not raw_dir.resolve().is_relative_to(root):
+        parser.error("--raw-dir must be inside the mounted project")
+    mounted_raw_dir = raw_dir.resolve().relative_to(root)
     result_dir = options.output / stamp
     result_dir.mkdir(parents=True, exist_ok=False)
 
@@ -57,17 +63,20 @@ def main() -> None:
 
     prefix = [*COMPOSE, "exec", "-T", "spark-master", "/opt/spark/bin/spark-submit", "/opt/stratum/processing/batch_pipeline.py"]
     flags = [
-        "--raw-dir", "data/raw/synthetic", "--limit-rows", "0",
+        "--raw-dir", str(mounted_raw_dir), "--limit-rows", "0",
         "--trips-file", "synthetic_yellow_tripdata_2025-01.parquet",
         "--weather-file", "synthetic_nyc_weather_2025_01.json",
         "--source-system", "synthetic_taxi",
     ]
     fixture_seconds = execute(
-        [sys.executable, "-m", "scripts.fetch_sample_data", "--synthetic", "--rows", str(options.rows)],
+        [sys.executable, "-m", "scripts.fetch_sample_data", "--synthetic", "--rows", str(options.rows),
+         "--raw-dir", str(raw_dir)],
         result_dir / "fixture.log",
     )
     batch_seconds = execute(prefix + flags + ["--run-id", f"benchmark-{stamp}"], result_dir / "batch.log")
     first = trino.run(FINGERPRINT)[0]
+    if first[0] != first[1] or (before_rows == 0 and first[0] != options.rows):
+        raise RuntimeError(f"Gold did not reconcile after batch: {first[:2]}")
     replay_seconds = execute(prefix + flags + ["--run-id", f"benchmark-{stamp}-replay"], result_dir / "replay.log")
     replay = trino.run(FINGERPRINT)[0]
     assert first[:3] == replay[:3] and abs(first[3] - replay[3]) < 0.001
@@ -87,7 +96,7 @@ def main() -> None:
         "spark_workers": [{key: worker[key] for key in ("cores", "memory", "state")} for worker in workers["workers"]],
         "requested_fixture_rows": options.rows,
         "fixture_seconds": fixture_seconds,
-        "fixture_file_bytes": Path("data/raw/synthetic/synthetic_yellow_tripdata_2025-01.parquet").stat().st_size,
+        "fixture_file_bytes": (raw_dir / "synthetic_yellow_tripdata_2025-01.parquet").stat().st_size,
         "gold_rows_before": before_rows,
         "gold_rows_after": first[0],
         "gold_distinct_events": first[1],

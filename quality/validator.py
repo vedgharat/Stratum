@@ -148,6 +148,26 @@ class QualityStore:
                 )
             conn.commit()
 
+    def recent_rule_results(self, lookback_days: int) -> list[dict[str, Any]]:
+        """Read the publication history in dataset, rule, and execution order."""
+        if not self.pg_dsn:
+            return []
+        from psycopg2.extras import RealDictCursor
+
+        with self._connect() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT r.dataset, r.rule_id, r.rule_name, r.rule_type, r.severity, r.passed,
+                       r.observed_value, r.expected_value, r.failed_records_count,
+                       q.run_id, q.executed_at
+                FROM quality_runs q JOIN quality_rule_results r USING (run_id)
+                WHERE q.executed_at >= now() - make_interval(days => %s)
+                ORDER BY r.dataset, r.rule_id, q.executed_at, q.run_id
+                """,
+                (lookback_days,),
+            )
+            return cur.fetchall()
+
 
 def evaluate_gx_dataframe(df: Any, required_columns: List[str], non_null_columns: List[str]) -> Dict[str, Any]:
     """Run real GX Core expectations against an in-memory DataFrame."""
@@ -403,6 +423,10 @@ class DataQualityValidator:
             try:
                 results.append(self.evaluate_rule(rule))
             except Exception as exc:
+                logger.warning(
+                    "Quality rule %s could not evaluate %s: %s", rule.rule_id, rule.dataset, exc,
+                    extra={"run_id": rid},
+                )
                 results.append(
                     RuleExecutionResult(
                         rule_id=rule.rule_id,

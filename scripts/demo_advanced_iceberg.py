@@ -12,6 +12,7 @@ from processing.maintenance.iceberg_ops import (
     compact_data_files,
     evolve_partition_add_field,
     evolve_schema_add_column,
+    expire_snapshot_metadata,
     expire_snapshots,
     nessie_create_branch,
     nessie_create_tag,
@@ -195,6 +196,12 @@ def _run_demo(spark: SparkSession) -> None:
     _require(tag["hash"] == release_hash, "Release tag points at an unexpected catalog commit")
     _configure_catalog(spark, "nessie_release", tag_name)
     _require(_rows(spark.table(release_table)) == before_rows, "Release tag rows differ from the target")
+    metadata_expiry = expire_snapshot_metadata(spark, staged_table, older_than_hours=0, retain_last=2)
+    _require(metadata_expiry["expired_snapshots"] > 0, "Expected older snapshot metadata to expire on staging")
+    _require(metadata_expiry["retained_snapshots"] >= 2, "Expected retained snapshots on staging")
+    _require(_rows(spark.table(staged_table)) == before_rows, "Metadata expiration changed current rows")
+    historical_release = read_time_travel(spark, release_table, snapshot_id=seed_snapshot)
+    _require(_rows(historical_release) == seed_rows, "Metadata expiry affected history pinned by the release tag")
 
     print(
         json.dumps(
@@ -210,7 +217,7 @@ def _run_demo(spark: SparkSession) -> None:
                 "compaction": compaction,
                 "before_compaction": before_stats,
                 "after_compaction": after_stats,
-                "snapshot_expiration": expiry,
+                "snapshot_expiration": metadata_expiry,
                 "concurrent_append_rows": concurrent_rows,
             },
             sort_keys=True,

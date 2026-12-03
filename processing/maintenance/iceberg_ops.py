@@ -137,6 +137,43 @@ def expire_snapshots(
     return res[0].asDict() if res else {}
 
 
+def expire_snapshot_metadata(
+    spark: SparkSession, table: str, older_than_hours: int = DEFAULT_EXPIRE_HOURS,
+    retain_last: int = DEFAULT_RETAIN_LAST,
+) -> dict[str, Any]:
+    """Commit retention on one Nessie branch while leaving shared files in object storage."""
+    if older_than_hours < 0 or retain_last < 1:
+        raise ValueError("Expire hours must be non-negative and retain_last must be at least 1")
+    catalog, _ = _split_table_ref(table)
+    if not _is_nessie_catalog(spark, catalog):
+        raise ValueError("Metadata-only expiration requires a Nessie catalog")
+    iceberg = spark._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(spark._jsparkSession, table)
+    iceberg.refresh()
+    initial = {item.snapshotId() for item in iceberg.snapshots()}
+    original_gc = iceberg.properties().get("gc.enabled")
+    if (iceberg.properties().get("write.metadata.delete-after-commit.enabled") or "false").lower() == "true":
+        raise ValueError("Disable write.metadata.delete-after-commit.enabled before expiring snapshot metadata")
+
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=older_than_hours)
+    transaction = iceberg.newTransaction()
+    # Iceberg 1.7 validates gc.enabled before returning an expiration builder.
+    # Only the outer transaction publishes metadata, after restoring the original property.
+    transaction.updateProperties().set("gc.enabled", "true").commit()
+    transaction.expireSnapshots().cleanExpiredFiles(False).expireOlderThan(
+        int(cutoff.timestamp() * 1000)
+    ).retainLast(retain_last).commit()
+    properties = transaction.updateProperties()
+    if original_gc is None:
+        properties.remove("gc.enabled")
+    else:
+        properties.set("gc.enabled", original_gc)
+    properties.commit()
+    transaction.commitTransaction()
+    iceberg.refresh()
+    retained = {item.snapshotId() for item in iceberg.snapshots()}
+    return {"expired_snapshots": len(initial - retained), "retained_snapshots": len(retained)}
+
+
 def remove_orphan_files(
     spark: SparkSession,
     table: str,
@@ -261,6 +298,7 @@ def run_maintenance(
     retain_last: int = DEFAULT_RETAIN_LAST,
     orphan_hours: int = DEFAULT_ORPHAN_HOURS,
     run_orphan_cleanup: bool = False,
+    expire_nessie_metadata: bool = False,
 ) -> list[dict[str, Any]]:
     """Run retryable Iceberg maintenance and report changes for each configured table."""
     if expire_hours < 0 or retain_last < 1 or orphan_hours < 0:
@@ -271,7 +309,10 @@ def run_maintenance(
         before = table_storage_stats(spark, tbl)
         compact_res = compact_data_files(spark, tbl)
         manifest_res = rewrite_manifests(spark, tbl)
-        expire_res = expire_snapshots(spark, tbl, older_than_hours=expire_hours, retain_last=retain_last)
+        catalog, _ = _split_table_ref(tbl)
+        uses_nessie = _is_nessie_catalog(spark, catalog)
+        expire = expire_snapshot_metadata if uses_nessie and expire_nessie_metadata else expire_snapshots
+        expire_res = expire(spark, tbl, older_than_hours=expire_hours, retain_last=retain_last)
         result = {
             "table": tbl,
             "before": before,
@@ -281,8 +322,8 @@ def run_maintenance(
             "orphan_files_removed": 0,
         }
         if run_orphan_cleanup:
-            if expire_res.get("status") == "skipped":
-                result["orphan_cleanup"] = expire_res
+            if uses_nessie:
+                result["orphan_cleanup"] = {"status": "skipped", "reason": NESSIE_GC_REASON}
             else:
                 result["orphan_files_removed"] = len(
                     remove_orphan_files(spark, tbl, older_than_hours=orphan_hours)
@@ -294,7 +335,7 @@ def run_maintenance(
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run Iceberg table maintenance.")
-    parser.add_argument("--action", choices=("maintain", "compact", "rollback"), default="maintain")
+    parser.add_argument("--action", choices=("maintain", "compact", "rollback", "expire_metadata"), default="maintain")
     parser.add_argument("--tables", nargs="+", help="Qualified Iceberg table names.")
     parser.add_argument("--snapshot-id", type=int, help="Target snapshot for a rollback.")
     parser.add_argument(
@@ -324,6 +365,8 @@ def _parse_args() -> argparse.Namespace:
             parser.error("rollback requires a positive snapshot ID in the signed 64-bit range")
     elif args.snapshot_id is not None:
         parser.error("--snapshot-id requires --action rollback")
+    if args.action == "expire_metadata" and (args.tables is None or len(args.tables) != 1):
+        parser.error("expire_metadata requires exactly one explicit table in --tables")
     return args
 
 
@@ -343,6 +386,9 @@ def main() -> None:
             report = [{"table": table, "rollback": rollback_to_snapshot(spark, table, args.snapshot_id)}]
         elif args.action == "compact":
             report = [{"table": table, "compact": compact_data_files(spark, table)} for table in tables]
+        elif args.action == "expire_metadata":
+            (table,) = tables
+            report = [{"table": table, **expire_snapshot_metadata(spark, table, args.expire_hours, args.retain_last)}]
         else:
             report = run_maintenance(
                 spark,
@@ -351,6 +397,7 @@ def main() -> None:
                 retain_last=args.retain_last,
                 orphan_hours=args.orphan_hours,
                 run_orphan_cleanup=args.orphan_cleanup,
+                expire_nessie_metadata=os.getenv("ICEBERG_MAINTENANCE_EXPIRE_METADATA", "false").lower() == "true",
             )
         for item in report:
             logger.info(

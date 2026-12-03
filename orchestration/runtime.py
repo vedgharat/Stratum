@@ -47,7 +47,7 @@ class BatchConfig(RefreshConfig):
 
 
 class MaintenanceConfig(RunConfig):
-    action: Literal["maintain", "compact", "rollback"] = "maintain"
+    action: Literal["maintain", "compact", "rollback", "expire_metadata"] = "maintain"
     table: str | None = None
     tables: list[str] | None = None
     snapshot_id: int | str | None = None
@@ -125,6 +125,8 @@ def maintenance_args(conf: dict[str, Any], *, run_id: str) -> list[str]:
         args.extend(["--snapshot-id", snapshot_id])
     elif config.snapshot_id is not None:
         raise ValueError("snapshot_id is only used for rollback")
+    if config.action == "expire_metadata" and len(tables) != 1:
+        raise ValueError("Expiring snapshot metadata requires one explicit table")
 
     for flag, value in (
         ("--expire-hours", config.expire_hours),

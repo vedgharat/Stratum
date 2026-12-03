@@ -55,7 +55,7 @@ up-orchestration: env
 	$(COMPOSE) --profile core --profile orchestration up -d --wait
 
 up-app: env
-	$(COMPOSE) --profile core --profile application up -d --wait
+	$(COMPOSE) --profile core --profile application up --build -d --wait
 
 up-monitoring: env
 	$(COMPOSE) --profile core --profile monitoring up -d --wait
@@ -68,7 +68,7 @@ up-bi: env
 	$(COMPOSE) --profile core --profile bi exec -T superset bash /opt/stratum-bi/seed_dashboard.sh
 
 up-full: env
-	$(COMPOSE) --profile full up -d --wait
+	$(COMPOSE) --profile full up --build -d --wait
 	$(COMPOSE) --profile full exec -T superset bash /opt/stratum-bi/seed_dashboard.sh
 
 down:

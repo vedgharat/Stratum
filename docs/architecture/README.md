@@ -71,6 +71,26 @@ flowchart LR
   PROM --> SS
 ```
 
+### Data contracts
+
+Iceberg keys below are enforced by the corresponding ingestion or transformation. Source code defines the full column types and table properties.
+
+| Iceberg table | Row identity or grain | Partitioning and contents |
+| --- | --- | --- |
+| `bronze.taxi_trips_raw` | `event_id` | Pickup day. Raw trip JSON, source and schema version, ingestion run and timestamp, typed TLC fields. |
+| `bronze.taxi_trips_stream` | `source_system`, `event_id` | Pickup day. Taxi events with Kafka topic, partition, offset, payload, and watermark eligibility. |
+| `quarantine.records`, `quarantine.taxi_trips_stream` | `quarantine_id` | Quarantine day. Error reason and original payload. Streaming quarantine also preserves Kafka coordinates and raw bytes. |
+| `silver.taxi_trips_clean` | `event_id` | UTC pickup day. Normalized timestamps, trip and financial measures, geographies, weather, and validation flags. |
+| `silver.dim_taxi_zones_scd2` | `zone_sk` | Zone attributes with effective interval and current-version flag. |
+| `gold.fact_trips` | `event_id` | UTC pickup day and 16 pickup-location buckets. Trip facts, measures, location and payment keys, and weather. |
+| `gold.dim_zone`, `gold.dim_payment_method` | `location_id`, `payment_type` respectively | Zone and payment labels for joins. |
+| `gold.agg_hourly_demand`, `gold.agg_daily_revenue` | Hourly demand groups and daily payment and airport groups | Trip counts and revenue for the console and BI. |
+| `gold.stream_window_metrics` | Five-minute window and pickup zone | Window start day. Observed trip count, revenue, fare, and distance. |
+
+Spark table definitions are in the [Bronze job](../../processing/bronze/ingest_bronze.py), [Silver job](../../processing/silver/transform_silver.py), [Gold job](../../processing/gold/build_gold.py), and [stream processor](../../ingestion/streaming/stream_processor.py). View a deployed table with `SHOW CREATE TABLE nessie.gold.fact_trips` in Trino.
+
+PostgreSQL hosts separate databases for the catalog, Airflow, OpenMetadata, and Superset. The Stratum platform database stores connector checkpoints and ingestion history, quality runs and rule outcomes, the governance registry, and console sessions, roles, query history, and audit entries. See the [platform DDL](../../backend/schema.sql), [connector state](../../ingestion/connectors/checkpoint.py), [quality history](../../quality/validator.py), and [registry](../../governance/catalog_registry.py).
+
 ## 2. Verified Dependency & Service Version Matrix
 
 The table records the versions selected for local deployment. The optional service image manifests were checked for ARM64 and AMD64. See the verification record for runtime coverage.
@@ -82,6 +102,7 @@ The table records the versions selected for local deployment. The optional servi
 | Distributed Compute | `apache/spark` | `3.5.5-python3` distribution, Python 3.11.14 and Temurin 17.0.17 runtime | Apache-2.0 | `core` |
 | Iceberg Spark Runtime | `org.apache.iceberg:iceberg-spark-runtime-3.5_2.12` | `1.7.1` | Apache-2.0 | `core` |
 | Nessie Spark Extensions | `org.projectnessie.nessie-integrations:nessie-spark-extensions-3.5_2.12` | `0.102.5` | Apache-2.0 | `core` |
+| Reference-aware GC | `ghcr.io/projectnessie/nessie-gc` | `0.102.5` with manifest digest | Apache-2.0 | One-off maintenance |
 | SQL Query Engine | `trinodb/trino` | `468` | Apache-2.0 | `core` |
 | App & Orchestration DB | `postgres` | `16.16-alpine` | PostgreSQL | `core` |
 | Event Streaming | `apache/kafka` (KRaft mode) | `3.9.0` | Apache-2.0 | `streaming` |

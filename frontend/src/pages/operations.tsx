@@ -113,6 +113,7 @@ export function Maintenance({ user, params }: { user: User; params: URLSearchPar
   const schema = params.get('schema')
   const table = params.get('table')
   const target = schema && table ? 'nessie.' + schema + '.' + table : ''
+  const changesHistory = action === 'rollback' || action === 'expire_metadata'
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -121,7 +122,14 @@ export function Maintenance({ user, params }: { user: User; params: URLSearchPar
     setRun(null)
     setBusy(true)
     try {
-      const conf = { table: fields.get('table'), action, ...(action === 'rollback' && { snapshot_id: fields.get('snapshot') }) }
+      const conf = {
+        table: fields.get('table'), action,
+        ...(action === 'rollback' && { snapshot_id: fields.get('snapshot') }),
+        ...(action === 'expire_metadata' && {
+          expire_hours: Number(fields.get('expire-hours')),
+          retain_last: Number(fields.get('retain-last')),
+        }),
+      }
       setRun(await api<PipelineRun>(pipelinePath('iceberg_maintenance'), { method: 'POST', body: { conf } }))
     } catch (problem) { setError(errorMessage(problem)) }
     finally { setBusy(false) }
@@ -138,11 +146,21 @@ export function Maintenance({ user, params }: { user: User; params: URLSearchPar
           placeholder="nessie.gold.fact_trips" required /></label>
         <label>Operation<select value={action} onChange={e => setAction(e.target.value)}>
           <option value="compact">Compact data files</option>
-          {user.role === 'admin' && <option value="rollback">Roll back to a snapshot</option>}
+          {user.role === 'admin' && <>
+            <option value="rollback">Roll back to a snapshot</option>
+            <option value="expire_metadata">Expire old snapshot metadata</option>
+          </>}
         </select></label></div>
         {action === 'rollback' && <><label>Snapshot ID<input name="snapshot" inputMode="numeric" pattern="[0-9]+" defaultValue={snapshot} required /></label>
           <label className="checkbox-label"><input type="checkbox" required />I confirm the catalog table should point to this snapshot.</label></>}
-        <Button type="submit" variant={action === 'rollback' ? 'danger' : 'primary'} disabled={busy}>Queue operation</Button>
+        {action === 'expire_metadata' && <>
+          <div className="form-row">
+            <label>Minimum age in hours<input name="expire-hours" type="number" min="0" defaultValue="168" required /></label>
+            <label>Minimum snapshots to keep<input name="retain-last" type="number" min="1" defaultValue="5" required /></label>
+          </div>
+          <label className="checkbox-label"><input type="checkbox" required />I confirm shortening this table’s time-travel history.</label>
+        </>}
+        <Button type="submit" variant={changesHistory ? 'danger' : 'primary'} disabled={busy}>Queue operation</Button>
       </form></div>
     </Panel>
   </>

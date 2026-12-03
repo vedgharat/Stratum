@@ -6,15 +6,18 @@ import argparse
 import os
 import re
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 from urllib.parse import quote
 
 import requests
 
 from governance.catalog_registry import GovernanceRegistry
+from governance.openmetadata_quality import sync_quality_history
 from ingestion.config import get_settings
 from ingestion.logging_utils import get_logger, new_run_id
 from processing.trino import TrinoClient
+from quality.validator import QualityStore
 
 logger = get_logger(__name__)
 VALID_TAG = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -56,7 +59,7 @@ class OpenMetadataSync:
 
     def _request(self, session: requests.Session, method: str, path: str, **kwargs: Any) -> requests.Response:
         response = session.request(method, f"{self.api_url}/{path}", timeout=30, allow_redirects=False, **kwargs)
-        if not response.ok:
+        if not 200 <= response.status_code < 300:
             raise RuntimeError(f"OpenMetadata {method} {path} returned HTTP {response.status_code}: {response.text[:500]}")
         return response
 
@@ -78,6 +81,9 @@ class OpenMetadataSync:
     ) -> dict[str, Any]:
         if not self.jwt_token:
             raise RuntimeError("Set OPENMETADATA_JWT_TOKEN to a token authorized to update catalog metadata.")
+        quality_lookback = int(os.getenv("OPENMETADATA_QUALITY_LOOKBACK_DAYS", "30"))
+        if quality_lookback < 0:
+            raise ValueError("OPENMETADATA_QUALITY_LOOKBACK_DAYS must be zero or greater.")
         settings = get_settings()
         catalog = settings.trino.catalog
         trino = TrinoClient("data_engineer")
@@ -170,7 +176,16 @@ class OpenMetadataSync:
                     "lineageDetails": {"columnsLineage": mappings},
                 }})
                 lineage_count += 1
-        return {"status": "synced", "tables_synced": len(synced), "lineage_edges_synced": lineage_count}
+            quality_history = QualityStore(registry.pg_dsn).recent_rule_results(quality_lookback) if quality_lookback else []
+            quality_counts = sync_quality_history(
+                partial(self._request, session),
+                {name: target[0] for name, target in synced.items()},
+                quality_history,
+            )
+        return {
+            "status": "synced", "tables_synced": len(synced), "lineage_edges_synced": lineage_count,
+            **quality_counts,
+        }
 
 
 def main() -> None:

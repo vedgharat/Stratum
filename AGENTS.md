@@ -35,10 +35,10 @@ make up-app               # Start core + application (FastAPI + React UI)
 - [ ] Phase 3: Advanced Iceberg. Time travel, schema and partition evolution, concurrent appends, compaction, and Nessie promotion are verified. Reference-aware cleanup remains separate.
 - [x] Phase 4: Kafka KRaft and Spark Structured Streaming with checkpoint restart, replay, and late-event verification
 - [x] Phase 5: LocalExecutor DAG execution, Great Expectations task, and dbt-trino incremental models
-- [ ] Phase 6: SQL and Great Expectations quality gates, OpenMetadata schemas and lineage, and local API roles are verified. OpenMetadata quality-history export remains.
+- [x] Phase 6: SQL and Great Expectations quality gates, OpenMetadata schemas, lineage and native quality history, and local API roles
 - [x] Phase 7: FastAPI and the React/TypeScript console through live browser and API acceptance checks
 - [x] Phase 8: Live Prometheus scrapes, provisioned Grafana dashboard, and Superset charts against Gold
-- [ ] Phase 9: Fault-Injection Suite & Reproducible Benchmarks
+- [ ] Phase 9: Worker and object-storage restart tests and the 100,000-row comparison are verified. Larger scales and broader failure injection remain.
 - [ ] Phase 10: Final Documentation, Kubernetes Manifests, & Full Acceptance Verification
 
 See [verification results](docs/verification.md) for evidence and [acceptance roadmap](docs/roadmap.md) for the remaining requirements.

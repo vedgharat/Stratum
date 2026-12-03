@@ -13,5 +13,5 @@ DATA_CACHE_CONFIG = {
     "CACHE_TYPE": "RedisCache",
     "CACHE_DEFAULT_TIMEOUT": 60,
     "CACHE_KEY_PREFIX": "stratum_charts",
-    "CACHE_REDIS_URL": "redis://redis:6379/0",
+    "CACHE_REDIS_URL": "redis://valkey:6379/0",
 }

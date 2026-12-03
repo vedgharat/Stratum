@@ -8,7 +8,7 @@ Use a fresh Compose project for the first batch at each scale. Start one worker 
 .venv/bin/python -m benchmarks.run --rows 100000
 ```
 
-Repeat with `--rows 1000000` or `10000000` when disk and memory permit. Compare with `make up-core SPARK_WORKERS=2` using a fresh catalog at the same scale and the same Spark memory and shuffle settings. The generator streams Parquet in bounded chunks. It rewrites the local synthetic fixture for the requested size.
+Repeat with `--rows 1000000` or `10000000` when disk and memory permit. Compare with `make up-core SPARK_WORKERS=2` using a fresh catalog at the same scale and the same Spark memory and shuffle settings. The generator streams Parquet in bounded chunks into a timestamped directory under `data/raw/synthetic/benchmarks`. Pass `--raw-dir` to place the generated fixture in another directory within the project.
 
 The script records Docker architecture, CPU count, memory, Spark worker allocations, fixture size, batch and replay duration, Gold rows and key checksum, physical file size, and individual Trino request durations. Batch time includes driver startup and quality checks. Query latency includes the client and network. Compare results only with the input and environment attached. Replays verify logical table equality.
 

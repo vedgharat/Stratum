@@ -68,6 +68,7 @@ def test_authenticated_api_data_and_roles():
     base = published_url("backend", 8000) + "/api/v1"
     assert requests.get(f"{base}/datasets", timeout=10).status_code == 401
     viewer_credentials = {"username": f"verify-{uuid.uuid4().hex[:10]}", "password": uuid.uuid4().hex}
+    engineer_credentials = {"username": f"verify-{uuid.uuid4().hex[:10]}", "password": uuid.uuid4().hex}
     with login(base, admin_credentials()) as admin:
         assert admin.get(f"{base}/datasets", timeout=20).json()["total"] > 0
         response = admin.get(f"{base}/datasets/gold/fact_trips", timeout=20)
@@ -105,6 +106,15 @@ def test_authenticated_api_data_and_roles():
         assert admin.post(
             f"{base}/users", json={**viewer_credentials, "role": "viewer"}, timeout=10
         ).status_code == 201
+        assert admin.post(
+            f"{base}/users", json={**engineer_credentials, "role": "data_engineer"}, timeout=10
+        ).status_code == 201
+
+    with login(base, engineer_credentials) as engineer:
+        expiry = engineer.post(f"{base}/pipelines/iceberg_maintenance/runs", json={
+            "conf": {"table": "nessie.gold.fact_trips", "action": "expire_metadata"},
+        }, timeout=10)
+        assert expiry.status_code == 403, expiry.text
 
     with login(base, viewer_credentials) as viewer:
         response = viewer.get(f"{base}/datasets", timeout=20)
