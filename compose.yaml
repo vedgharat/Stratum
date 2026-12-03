@@ -24,6 +24,11 @@ x-database-env: &database-env
   POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run make env to set POSTGRES_PASSWORD}
   POSTGRES_DB: ${POSTGRES_DB:-stratum_platform}
 
+# The Java Nessie client looks for .env in its working directory.
+x-job-configs: &job-configs
+  - source: job_dotenv
+    target: /opt/stratum/.env
+
 x-airflow-env: &airflow-env
   <<: [*spark-env, *database-env]
   AIRFLOW__CORE__DAGS_FOLDER: /opt/stratum/orchestration/dags
@@ -58,6 +63,7 @@ x-airflow: &airflow
       spark: service:spark-master
   profiles: [orchestration, full]
   environment: *airflow-env
+  configs: *job-configs
   volumes:
     - .:/opt/stratum:ro
     - airflow_logs:/opt/airflow/logs
@@ -243,6 +249,7 @@ services:
       SPARK_MASTER_WEBUI_PORT: 8080
     ports:
       - "127.0.0.1:${SPARK_UI_HOST_PORT:-8081}:8080"
+    configs: *job-configs
     volumes:
       - .:/opt/stratum:ro
       - spark_checkpoints:/opt/spark/checkpoints
@@ -271,6 +278,7 @@ services:
       SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-2}
       SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-1280m}
       SPARK_WORKER_WEBUI_PORT: 8081
+    configs: *job-configs
     volumes:
       - .:/opt/stratum:ro
       - spark_checkpoints:/opt/spark/checkpoints
@@ -397,6 +405,7 @@ services:
       - --conf
       - spark.cores.max=1
       - /opt/stratum/ingestion/streaming/stream_processor.py
+    configs: *job-configs
     volumes:
       - .:/opt/stratum:ro
       - spark_checkpoints:/opt/spark/checkpoints
@@ -632,6 +641,10 @@ services:
       retries: 10
     mem_limit: 1024m
     restart: unless-stopped
+
+configs:
+  job_dotenv:
+    file: ./infrastructure/spark/container.env
 
 volumes:
   postgres_data:
