@@ -1,6 +1,6 @@
 # Reproduce measurements
 
-The [ARM64 report](arm64-100k.md) records the measured 100,000-row comparison and replay.
+The [ARM64 report](arm64-100k.md) records the 100,000-row worker comparison and the tuned 1,000,000-row run, including replay and reconciliation.
 
 Use a fresh Compose project for the first batch at each scale. Start one worker with `make up-core`, and run the benchmark with the installed host Python.
 
@@ -9,6 +9,8 @@ Use a fresh Compose project for the first batch at each scale. Start one worker 
 ```
 
 Repeat with `--rows 1000000` or `10000000` when disk and memory permit. Compare with `make up-core SPARK_WORKERS=2` using a fresh catalog at the same scale and the same Spark memory and shuffle settings. The generator streams Parquet in bounded chunks into a timestamped directory under `data/raw/synthetic/benchmarks`. Pass `--raw-dir` to place the generated fixture in another directory within the project.
+
+On the measured 5.8 GiB Docker VM, the million-row run used `TRINO_CONTAINER_MEMORY=2560M make up-core SPARK_WORKERS=1` with the default two-way task concurrency and four-driver cap. Use `docker stats --no-stream` during the run to sample CPU and memory usage.
 
 The script records Docker architecture, CPU count, memory, Spark worker allocations, fixture size, batch and replay duration, Gold rows and key checksum, physical file size, and individual Trino request durations. Batch time includes driver startup and quality checks. Query latency includes the client and network. Compare results only with the input and environment attached. Replays verify logical table equality.
 
