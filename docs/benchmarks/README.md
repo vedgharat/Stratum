@@ -1,0 +1,15 @@
+# Reproduce measurements
+
+The [ARM64 report](arm64-100k.md) records the measured 100,000-row comparison and replay.
+
+Use a fresh Compose project for the first batch at each scale. Start one worker with `make up-core`, and run the benchmark with the installed host Python.
+
+```sh
+.venv/bin/python -m benchmarks.run --rows 100000
+```
+
+Repeat with `--rows 1000000` or `10000000` when disk and memory permit. Compare with `make up-core SPARK_WORKERS=2` using a fresh catalog at the same scale and the same Spark memory and shuffle settings. The generator streams Parquet in bounded chunks. It rewrites the local synthetic fixture for the requested size.
+
+The script records Docker architecture, CPU count, memory, Spark worker allocations, fixture size, batch and replay duration, Gold rows and key checksum, physical file size, and individual Trino request durations. Batch time includes driver startup and quality checks. Query latency includes the client and network. Compare results only with the input and environment attached. Replays verify logical table equality.
+
+For a compaction measurement, run `make demo-iceberg` and record the before/after file counts from the same run. A worker restart scenario is available with `STRATUM_RUN_FAULT_TESTS=1 make test-fault` on a disposable project. Record its duration separately from normally running throughput. Streaming progress measurements are exposed by the Spark driver and scraped by the monitoring profile.

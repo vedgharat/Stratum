@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from enum import Enum
+from pathlib import Path
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter
 
 
 class GateSeverity(str, Enum):
@@ -37,6 +38,15 @@ class QualityRule(BaseModel):
     column: Optional[str] = None
     params: Dict[str, Any] = Field(default_factory=dict)
     description: str = ""
+
+
+def load_rules(path: str | None = None) -> list[QualityRule]:
+    if not path:
+        return default_lakehouse_rules()
+    rules = TypeAdapter(list[QualityRule]).validate_json(Path(path).read_text(encoding="utf-8"))
+    if not rules:
+        raise ValueError("A configured quality suite must contain at least one rule.")
+    return rules
 
 
 def default_lakehouse_rules() -> List[QualityRule]:

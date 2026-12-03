@@ -10,6 +10,7 @@ flowchart LR
     WX["Weather & Taxi Zones"]
     GEN["Synthetic Event Generator"]
     API["REST / PostgreSQL / CSV / JSON"]
+    LAND["NDJSON landing and quarantine"]
   end
 
   subgraph Streaming["Streaming Layer"]
@@ -42,8 +43,11 @@ flowchart LR
     PROM["Prometheus + Grafana"]
   end
 
-  Sources --> KAF
-  Sources --> SPK
+  TLC --> SPK
+  WX --> SPK
+  GEN --> KAF
+  API --> LAND
+  LAND --> S3
   KAF --> SS
   SS --> ICE
   SPK --> ICE
@@ -64,43 +68,43 @@ flowchart LR
   SUP --> TRN
   PROM --> FAST
   PROM --> TRN
-  PROM --> KAF
+  PROM --> SS
 ```
 
 ## 2. Verified Dependency & Service Version Matrix
 
-All container images below were verified for multi-arch (`linux/arm64` and `linux/amd64`) availability:
+The table records the versions selected for local deployment. The optional service image manifests were checked for ARM64 and AMD64. See the verification record for runtime coverage.
 
 | Component | Image / Package | Pinned Version | License | Profile |
 | :--- | :--- | :--- | :--- | :--- |
-| Object Storage | `ghcr.io/coollabsio/minio` | `latest` (MinIO Community S3 API) | AGPL-3.0 (see ADR-002) | `core` |
+| Object Storage | `ghcr.io/coollabsio/minio` | `RELEASE.2025-10-15T17-29-55Z` with manifest digest | AGPL-3.0 (see ADR-002) | `core` |
 | Versioned Catalog | `ghcr.io/projectnessie/nessie` | `0.102.5` | Apache-2.0 | `core` |
-| Distributed Compute | `apache/spark` | `3.5.5-python3` | Apache-2.0 | `core` |
+| Distributed Compute | `apache/spark` | `3.5.5-python3` distribution, Python 3.11.14 and Temurin 17.0.17 runtime | Apache-2.0 | `core` |
 | Iceberg Spark Runtime | `org.apache.iceberg:iceberg-spark-runtime-3.5_2.12` | `1.7.1` | Apache-2.0 | `core` |
 | Nessie Spark Extensions | `org.projectnessie.nessie-integrations:nessie-spark-extensions-3.5_2.12` | `0.102.5` | Apache-2.0 | `core` |
 | SQL Query Engine | `trinodb/trino` | `468` | Apache-2.0 | `core` |
-| App & Orchestration DB | `postgres` | `16-alpine` | PostgreSQL | `core` |
+| App & Orchestration DB | `postgres` | `16.16-alpine` | PostgreSQL | `core` |
 | Event Streaming | `apache/kafka` (KRaft mode) | `3.9.0` | Apache-2.0 | `streaming` |
 | Orchestration | `apache/airflow` | `2.10.5-python3.11` | Apache-2.0 | `orchestration` |
-| Analytical Modeling | `dbt-core` + `dbt-trino` | `1.9.x` | Apache-2.0 | `orchestration` |
-| Data Quality | `great-expectations` | `>=1.3.0,<2.0` | Apache-2.0 | `orchestration` / `application` |
-| Governance & Lineage | `openmetadata/server` + `opensearch` | `1.6.5` / `2.17.1` | Apache-2.0 | `governance` |
-| Metrics & Dashboards | `prom/prometheus` + `grafana/grafana` | `v3.2.1` / `11.5.2` | Apache-2.0 | `monitoring` |
-| Platform API | Python `3.11` + `fastapi` | `0.115.x` | MIT | `application` |
-| Management Console | React `19` + TypeScript + Vite + Tailwind | Vite `6.x` | MIT | `application` |
-| Business Intelligence | `apache/superset` + `redis` | `4.1.2` / `7.4-alpine` | Apache-2.0 | `bi` |
+| Analytical Modeling | `dbt-core` + `dbt-trino` | `1.9.8` + `1.9.3` | Apache-2.0 | `orchestration` |
+| Data Quality | `great-expectations` | `1.3.8` | Apache-2.0 | `orchestration` / `application` |
+| Governance & Lineage | `docker.getcollate.io/openmetadata/server` + `opensearch` | `1.6.5` / `2.17.1` | Apache-2.0 | `governance` |
+| Metrics & Dashboards | `prom/prometheus` + `grafana/grafana` | `v3.2.1` / `11.5.2` | Apache-2.0 / AGPL-3.0 | `monitoring` |
+| Platform API | Python `3.11` + `fastapi` | `0.115.12` | MIT | `application` |
+| Management Console | React `19` + TypeScript + Vite + Tailwind | React `19.3.0`, Vite `8.2.2` | MIT | `application` |
+| Business Intelligence | `apache/superset` + `valkey/valkey` | `4.1.2` / `8.0.2-alpine` | Apache-2.0 / BSD-3-Clause | `bi` |
 
 ## 3. Estimated Local Resource Requirements
 
 | Deployment Profile Combination | Containers | Recommended Docker RAM | Recommended CPUs |
 | :--- | :--- | :--- | :--- |
-| `core` | Postgres, MinIO, Nessie, Spark Master, Spark Worker, Trino | 4.0 GiB (min 3.5 GiB) | 2–4 cores |
+| `core` | Postgres, MinIO, Nessie, Spark Master, Spark Worker, Trino | 5–6 GiB | 2–4 cores |
 | `core` + `streaming` + `application` | + Kafka, Streaming runner, FastAPI, Frontend | 5.5 GiB | 4 cores |
 | `core` + `streaming` + `orchestration` + `application` + `monitoring` | + Airflow, Prometheus, Grafana | 8.0 GiB | 4–6 cores |
 | `full` (adds `governance` OpenMetadata+OpenSearch & `bi` Superset) | All services | 12.0–16.0 GiB | 6–8 cores |
 
 > [!NOTE]
-> On a 16 GiB Apple Silicon host where Docker Desktop defaults to ~6 GiB RAM, run `core + streaming + application` or `core + orchestration` comfortably within 6 GiB, and increase Docker Desktop memory to 12+ GiB when launching `governance` (OpenMetadata + OpenSearch) or `full`.
+> The ARM64 verification VM reported 4 vCPUs and 5.8 GiB of memory. Optional profiles can be exercised separately. Allow 12–16 GiB for the combined stack. These values are planning estimates.
 
 ## 4. Implementation Roadmap
 

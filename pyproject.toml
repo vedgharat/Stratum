@@ -17,6 +17,7 @@ dependencies = [
     "boto3>=1.35,<2.0",
     "prometheus-client>=0.21,<1.0",
     "tenacity>=9.0,<10.0",
+    "kafka-python-ng==2.2.3",
 ]
 
 [project.optional-dependencies]
@@ -24,14 +25,23 @@ dev = [
     "pytest>=8.3,<9.0",
     "pytest-asyncio>=0.24,<1.0",
     "httpx>=0.28,<1.0",
-    "testcontainers>=4.9,<5.0",
+    "testcontainers[postgres]>=4.9,<5.0",
     "ruff>=0.9,<1.0",
+    "pyarrow>=17,<27",
 ]
+
+[tool.setuptools.packages.find]
+include = ["ingestion*", "processing*", "quality*", "governance*", "backend*", "orchestration*"]
+
+[tool.setuptools.package-data]
+backend = ["schema.sql"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-ra -q"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["docker: requires a running Stratum Docker Compose stack"]
 
 [tool.ruff]
 line-length = 110

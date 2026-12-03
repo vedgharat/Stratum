@@ -23,6 +23,17 @@ def generate_taxi_trip_records(
     schema_drift_rate: float = 0.0,
 ) -> Iterator[dict[str, Any]]:
     """Yield deterministic synthetic NYC TLC-compatible taxi trip records with configurable anomalies."""
+    if count < 0:
+        raise ValueError("count must be non-negative")
+    for name, rate in (
+        ("duplicate_rate", duplicate_rate),
+        ("malformed_rate", malformed_rate),
+        ("late_rate", late_rate),
+        ("schema_drift_rate", schema_drift_rate),
+    ):
+        if not 0.0 <= rate <= 1.0:
+            raise ValueError(f"{name} must be between 0 and 1")
+
     rng = random.Random(seed)
     base_ts = start_time or datetime(2025, 1, 15, 8, 0, 0, tzinfo=timezone.utc)
     recent_valid: list[dict[str, Any]] = []

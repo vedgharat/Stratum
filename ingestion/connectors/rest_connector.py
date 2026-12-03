@@ -28,26 +28,27 @@ class RestApiConnector(BaseConnector):
         if self.config.mode == IngestionMode.INCREMENTAL and checkpoint and self.config.options.get("since_param"):
             params[self.config.options["since_param"]] = checkpoint
 
-        for page in range(1, max_pages + 1):
-            req_params = dict(params)
-            if pagination_param:
-                req_params[pagination_param] = page
+        with requests.Session() as session:
+            for page in range(1, max_pages + 1):
+                req_params = dict(params)
+                if pagination_param:
+                    req_params[pagination_param] = page
 
-            def _fetch(p: dict[str, Any] = req_params) -> Any:
-                resp = requests.get(url, params=p, headers=headers, timeout=timeout)
-                resp.raise_for_status()
-                return resp.json()
+                def fetch_page() -> Any:
+                    with session.get(url, params=req_params, headers=headers, timeout=timeout) as response:
+                        if response.status_code >= 400:
+                            raise requests.HTTPError(f"HTTP {response.status_code} for page {page}")
+                        return response.json()
 
-            payload = execute_with_retry(_fetch, self.config.retry_policy, f"rest_get:{url}", run_id)
-            rows = self._extract_rows(payload, records_path)
-            if not rows:
-                break
+                payload = execute_with_retry(fetch_page, self.config.retry_policy, "rest_get", run_id)
+                rows = self._extract_rows(payload, records_path)
+                if not rows:
+                    return
 
-            for i in range(0, len(rows), self.config.batch_size):
-                yield rows[i : i + self.config.batch_size]
+                yield from self.batch_records(self.filter_watermark(rows, checkpoint))
 
-            if not pagination_param:
-                break
+                if not pagination_param:
+                    return
 
     @staticmethod
     def _extract_rows(payload: Any, records_path: str | None) -> list[dict[str, Any]]:

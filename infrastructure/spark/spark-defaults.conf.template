@@ -1,19 +1,14 @@
-# Stratum Spark Defaults (rendered at container startup from environment variables)
-spark.master                           __SPARK_MASTER_URL__
+# Stratum Spark Defaults (the entrypoint appends site-specific settings)
 spark.sql.extensions                   org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions,org.projectnessie.spark.extensions.NessieSparkSessionExtensions
 spark.sql.catalog.nessie               org.apache.iceberg.spark.SparkCatalog
 spark.sql.catalog.nessie.catalog-impl  org.apache.iceberg.nessie.NessieCatalog
-spark.sql.catalog.nessie.uri           __NESSIE_URI__
-spark.sql.catalog.nessie.ref           __NESSIE_DEFAULT_REF__
 spark.sql.catalog.nessie.authentication.type NONE
-spark.sql.catalog.nessie.warehouse     __NESSIE_WAREHOUSE_URI__
 spark.sql.defaultCatalog               nessie
+spark.sql.session.timeZone              UTC
+spark.sql.warehouse.dir                 /tmp/stratum-spark-warehouse
 
 # S3A (MinIO) configuration
 spark.hadoop.fs.s3a.impl               org.apache.hadoop.fs.s3a.S3AFileSystem
-spark.hadoop.fs.s3a.endpoint           __S3_ENDPOINT__
-spark.hadoop.fs.s3a.access.key         __S3_ACCESS_KEY__
-spark.hadoop.fs.s3a.secret.key         __S3_SECRET_KEY__
 spark.hadoop.fs.s3a.path.style.access  true
 spark.hadoop.fs.s3a.connection.ssl.enabled false
 spark.hadoop.fs.s3a.aws.credentials.provider org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider
@@ -22,7 +17,6 @@ spark.hadoop.fs.s3a.aws.credentials.provider org.apache.hadoop.fs.s3a.SimpleAWSC
 spark.sql.adaptive.enabled             true
 spark.sql.adaptive.coalescePartitions.enabled true
 spark.sql.adaptive.skewJoin.enabled    true
-spark.sql.shuffle.partitions           __SPARK_SHUFFLE_PARTITIONS__
 spark.sql.parquet.compression.codec    zstd
 spark.sql.iceberg.handle-timestamp-without-timezone true
 

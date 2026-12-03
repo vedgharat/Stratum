@@ -1,0 +1,10 @@
+[
+  {
+    "rule_id": "acceptance_minimum_volume",
+    "name": "Acceptance fixture that blocks Gold",
+    "rule_type": "volume_anomaly",
+    "dataset": "nessie.silver.taxi_trips_clean",
+    "severity": "block",
+    "params": {"min_rows": 9223372036854775807}
+  }
+]

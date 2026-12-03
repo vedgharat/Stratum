@@ -1,0 +1,109 @@
+"""Measure a local batch, replay, Gold query, and table storage from real services."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from processing.trino import TrinoClient
+
+COMPOSE = ["docker", "compose", "--profile", "core"]
+FINGERPRINT = """
+SELECT count(*), count(DISTINCT event_id), to_hex(checksum(event_id)), sum(total_amount)
+FROM nessie.gold.fact_trips
+"""
+
+
+def output(command: list[str]) -> str:
+    return subprocess.check_output(command, text=True, timeout=40).strip()
+
+
+def execute(command: list[str], log: Path, timeout: int = 7200) -> float:
+    start = time.perf_counter()
+    with log.open("w") as stream:
+        subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=timeout)
+    return time.perf_counter() - start
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rows", type=int, default=100_000)
+    parser.add_argument("--output", type=Path, default=Path("benchmarks/results"))
+    parser.add_argument("--query-runs", type=int, default=5)
+    options = parser.parse_args()
+    if options.rows < 1 or options.query_runs < 1:
+        parser.error("--rows and --query-runs must be positive")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    result_dir = options.output / stamp
+    result_dir.mkdir(parents=True, exist_ok=False)
+
+    hardware = json.loads(output([
+        "docker", "info", "--format", '{"architecture":{{json .Architecture}},"cpus":{{.NCPU}},"memory_bytes":{{.MemTotal}}}',
+    ]))
+    workers = json.loads(output([*COMPOSE, "exec", "-T", "spark-master", "curl", "-fsS", "http://localhost:8080/json/"]))
+    trino_address = output([*COMPOSE, "port", "trino", "8080"])
+    trino = TrinoClient("data_analyst", base_url=f"http://{trino_address}")
+    before_tables = trino.run(
+        "SELECT count(*) FROM nessie.information_schema.tables WHERE table_schema='gold' AND table_name='fact_trips'"
+    )[0][0]
+    before_rows = trino.run(FINGERPRINT)[0][0] if before_tables else 0
+
+    prefix = [*COMPOSE, "exec", "-T", "spark-master", "/opt/spark/bin/spark-submit", "/opt/stratum/processing/batch_pipeline.py"]
+    flags = [
+        "--raw-dir", "data/raw/synthetic", "--limit-rows", "0",
+        "--trips-file", "synthetic_yellow_tripdata_2025-01.parquet",
+        "--weather-file", "synthetic_nyc_weather_2025_01.json",
+        "--source-system", "synthetic_taxi",
+    ]
+    fixture_seconds = execute(
+        [sys.executable, "-m", "scripts.fetch_sample_data", "--synthetic", "--rows", str(options.rows)],
+        result_dir / "fixture.log",
+    )
+    batch_seconds = execute(prefix + flags + ["--run-id", f"benchmark-{stamp}"], result_dir / "batch.log")
+    first = trino.run(FINGERPRINT)[0]
+    replay_seconds = execute(prefix + flags + ["--run-id", f"benchmark-{stamp}-replay"], result_dir / "replay.log")
+    replay = trino.run(FINGERPRINT)[0]
+    assert first[:3] == replay[:3] and abs(first[3] - replay[3]) < 0.001
+
+    latencies = []
+    sql = "SELECT trip_date, sum(trip_count) FROM nessie.gold.agg_daily_revenue GROUP BY trip_date ORDER BY trip_date"
+    for _ in range(options.query_runs):
+        start = time.perf_counter()
+        trino.run(sql)
+        latencies.append(time.perf_counter() - start)
+    file_count, file_bytes = trino.run(
+        'SELECT count(*), coalesce(sum(file_size_in_bytes),0) FROM nessie.gold."fact_trips$files"'
+    )[0]
+    result = {
+        "recorded_at_utc": stamp, "host": platform.platform(), "docker": hardware,
+        "compose_project": os.getenv("COMPOSE_PROJECT_NAME") or "Compose default",
+        "spark_workers": [{key: worker[key] for key in ("cores", "memory", "state")} for worker in workers["workers"]],
+        "requested_fixture_rows": options.rows,
+        "fixture_seconds": fixture_seconds,
+        "fixture_file_bytes": Path("data/raw/synthetic/synthetic_yellow_tripdata_2025-01.parquet").stat().st_size,
+        "gold_rows_before": before_rows,
+        "gold_rows_after": first[0],
+        "gold_distinct_events": first[1],
+        "gold_event_checksum": first[2],
+        "gold_revenue": first[3],
+        "first_batch_wall_seconds": batch_seconds,
+        "replay_wall_seconds": replay_seconds,
+        "input_rows_per_batch_wall_second": options.rows / batch_seconds,
+        "trino_query": sql,
+        "trino_client_seconds_samples": latencies,
+        "gold_data_files": file_count,
+        "gold_data_file_bytes": file_bytes,
+    }
+    (result_dir / "results.json").write_text(json.dumps(result, indent=2) + "\n")
+    print(result_dir / "results.json")
+
+
+if __name__ == "__main__":
+    main()

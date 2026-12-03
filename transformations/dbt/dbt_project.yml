@@ -20,6 +20,5 @@ models:
   stratum_lakehouse:
     marts:
       +materialized: table
-      +schema: gold
       +properties:
         format: "'PARQUET'"

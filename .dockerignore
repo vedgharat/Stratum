@@ -1,0 +1,12 @@
+.git
+.env
+.env.*
+.venv
+.pytest_cache
+.ruff_cache
+**/__pycache__
+data
+frontend/node_modules
+frontend/dist
+transformations/dbt/target
+transformations/dbt/logs

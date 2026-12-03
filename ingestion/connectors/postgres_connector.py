@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from contextlib import closing
 from typing import Any, Iterable
 
 from ingestion.connectors.base import BaseConnector, IngestionMode, execute_with_retry
@@ -19,14 +20,15 @@ class PostgresConnector(BaseConnector):
         import psycopg2
         import psycopg2.extras
 
-        dsn = self.config.options.get("dsn") or os.getenv("SOURCE_POSTGRES_DSN")
-        if not dsn:
-            host = self.config.options.get("host", os.getenv("POSTGRES_HOST", "postgres"))
-            port = self.config.options.get("port", os.getenv("POSTGRES_PORT", "5432"))
-            user = self.config.options.get("user", os.getenv("POSTGRES_USER", "stratum"))
-            password = self.config.options.get("password", os.getenv("POSTGRES_PASSWORD", ""))
-            dbname = self.config.options.get("database", os.getenv("POSTGRES_DB", "stratum_platform"))
-            dsn = f"postgresql://{user}:{password}@{host}:{port}/{dbname}"
+        options = self.config.options
+        dsn = options.get("dsn") or os.getenv("SOURCE_POSTGRES_DSN")
+        connect_kwargs = {
+            "host": options.get("host", os.getenv("POSTGRES_HOST", "postgres")),
+            "port": options.get("port", os.getenv("POSTGRES_PORT", "5432")),
+            "user": options.get("user", os.getenv("POSTGRES_USER", "stratum")),
+            "password": options.get("password", os.getenv("POSTGRES_PASSWORD", "")),
+            "dbname": options.get("database", os.getenv("POSTGRES_DB", "stratum_platform")),
+        }
 
         table = self.config.options["table"]
         # Validate simple identifier to prevent SQL injection on table/column names
@@ -55,17 +57,18 @@ class PostgresConnector(BaseConnector):
         order_sql = f"ORDER BY {wm_col} ASC" if wm_col else ""
         query = f"SELECT * FROM {table} {where_sql} {order_sql}"
 
-        def _open_and_stream() -> list[list[dict[str, Any]]]:
-            batches: list[list[dict[str, Any]]] = []
-            with psycopg2.connect(dsn) as conn:
-                with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                    cur.execute(query, params)
-                    while True:
-                        rows = cur.fetchmany(self.config.batch_size)
-                        if not rows:
-                            break
-                        batches.append([dict(r) for r in rows])
-            return batches
+        def open_reader() -> tuple[Any, Any]:
+            conn = psycopg2.connect(dsn) if dsn else psycopg2.connect(**connect_kwargs)
+            try:
+                conn.set_session(readonly=True)
+                cur = conn.cursor(name="stratum_ingestion", cursor_factory=psycopg2.extras.RealDictCursor)
+                cur.execute(query, params)
+            except Exception:
+                conn.close()
+                raise
+            return conn, cur
 
-        for batch in execute_with_retry(_open_and_stream, self.config.retry_policy, f"pg_read:{table}", run_id):
-            yield batch
+        conn, cur = execute_with_retry(open_reader, self.config.retry_policy, f"pg_read:{table}", run_id)
+        with closing(conn), cur:
+            while rows := cur.fetchmany(self.config.batch_size):
+                yield [dict(row) for row in rows]

@@ -14,7 +14,7 @@ Running PostgreSQL, MinIO, Nessie, Spark (master + workers), Trino, Kafka, Airfl
    - `governance`: OpenMetadata Server + OpenSearch + OpenMetadata ingestion/sync.
    - `monitoring`: Prometheus + Grafana + exporters.
    - `application`: FastAPI management API + React/Vite frontend.
-   - `bi`: Apache Superset + Redis.
+   - `bi`: Apache Superset + Valkey.
    - `full`: Convenience profile combining all services (requires >= 12 GiB Docker RAM).
 2. Implement a **lightweight PostgreSQL-backed governance & lineage store** inside the FastAPI platform database synchronized with Nessie/Iceberg/Trino/Airflow/dbt metadata, and pair it with an **OpenMetadata sync adapter** (`governance/openmetadata_sync.py`) that pushes schemas, ownership, tags, lineage edges, and Great Expectations quality metrics to OpenMetadata when the `governance` profile is active.
 

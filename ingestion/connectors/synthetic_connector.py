@@ -27,8 +27,7 @@ class SyntheticGeneratorConnector(BaseConnector):
         start_raw = opts.get("start_time")
         start_time = datetime.fromisoformat(start_raw) if start_raw else None
 
-        batch: list[dict[str, Any]] = []
-        for rec in generate_taxi_trip_records(
+        rows = generate_taxi_trip_records(
             count=count,
             seed=seed,
             start_time=start_time,
@@ -36,10 +35,5 @@ class SyntheticGeneratorConnector(BaseConnector):
             malformed_rate=malformed_rate,
             late_rate=late_rate,
             schema_drift_rate=schema_drift_rate,
-        ):
-            batch.append(rec)
-            if len(batch) >= self.config.batch_size:
-                yield batch
-                batch = []
-        if batch:
-            yield batch
+        )
+        yield from self.batch_records(self.filter_watermark(rows, checkpoint))

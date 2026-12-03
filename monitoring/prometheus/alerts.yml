@@ -1,0 +1,27 @@
+groups:
+  - name: lakehouse
+    rules:
+      - alert: StratumScrapeUnavailable
+        expr: up{job=~"stratum-api|trino|spark-master"} == 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.job }} is unavailable to Prometheus"
+      - alert: SparkHasNoWorkers
+        expr: metrics_master_aliveWorkers_Value == 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "The Spark master has no registered workers"
+      - alert: StratumQualityGateBlocked
+        expr: stratum_last_quality_run_blocked == 1
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "The latest quality gate for {{ $labels.dataset }} blocked publication"
+      - alert: StratumAPIErrorRate
+        expr: sum(rate(stratum_api_requests_total{status=~"5..",route!="/metrics"}[5m])) > 0.1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "The platform API is returning repeated server errors"

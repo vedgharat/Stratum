@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 
 from pyspark.sql import SparkSession
-from pyspark.sql import functions as F
 
 from ingestion.logging_utils import get_logger, new_run_id
 from processing.spark_session import build_spark_session
@@ -170,7 +169,10 @@ def build_gold_models(spark: SparkSession, run_id: str) -> dict[str, int]:
             FROM nessie.silver.taxi_zones_clean
         ) s
         ON t.location_id = s.location_id
-        WHEN MATCHED THEN UPDATE SET *
+        WHEN MATCHED AND NOT (
+            t.borough <=> s.borough AND t.zone <=> s.zone AND t.service_zone <=> s.service_zone
+            AND t.is_airport <=> s.is_airport
+        ) THEN UPDATE SET *
         WHEN NOT MATCHED THEN INSERT *
         """
     )
@@ -188,27 +190,32 @@ def build_gold_models(spark: SparkSession, run_id: str) -> dict[str, int]:
             SELECT 6, 'Voided trip', false
         ) s
         ON t.payment_type = s.payment_type
-        WHEN MATCHED THEN UPDATE SET *
+        WHEN MATCHED AND NOT (
+            t.payment_method_name <=> s.payment_method_name AND t.is_electronic <=> s.is_electronic
+        ) THEN UPDATE SET *
         WHEN NOT MATCHED THEN INSERT *
         """
     )
     counts["dim_payment_method"] = spark.table("nessie.gold.dim_payment_method").count()
 
     # 2. Fact table incremental merge
+    fact_fields = (
+        "event_id", "trip_id", "pickup_ts", "dropoff_ts", "pickup_hour", "trip_date",
+        "pu_location_id", "do_location_id", "payment_type", "vendor_id", "ratecode_id",
+        "passenger_count", "trip_distance_miles", "trip_duration_minutes", "avg_speed_mph",
+        "fare_amount", "tip_amount", "tolls_amount", "total_amount", "tip_pct",
+        "is_airport_trip", "weather_condition", "temperature_c", "precipitation_mm",
+    )
+    same_fact = " AND ".join(f"t.{field} <=> s.{field}" for field in fact_fields[1:])
     spark.sql(
-        """
+        f"""
         MERGE INTO nessie.gold.fact_trips t
         USING (
-            SELECT
-                event_id, trip_id, pickup_ts, dropoff_ts, pickup_hour, trip_date,
-                pu_location_id, do_location_id, payment_type, vendor_id, ratecode_id,
-                passenger_count, trip_distance_miles, trip_duration_minutes, avg_speed_mph,
-                fare_amount, tip_amount, tolls_amount, total_amount, tip_pct,
-                is_airport_trip, weather_condition, temperature_c, precipitation_mm
+            SELECT {", ".join(fact_fields)}
             FROM nessie.silver.taxi_trips_clean
         ) s
         ON t.event_id = s.event_id
-        WHEN MATCHED THEN UPDATE SET *
+        WHEN MATCHED AND NOT ({same_fact}) THEN UPDATE SET *
         WHEN NOT MATCHED THEN INSERT *
         """
     )
@@ -328,17 +335,23 @@ def build_gold_models(spark: SparkSession, run_id: str) -> dict[str, int]:
     return counts
 
 
+def run_gold(spark: SparkSession, run_id: str) -> dict[str, int]:
+    ensure_gold_tables(spark)
+    counts = build_gold_models(spark, run_id)
+    logger.info("Gold build finished: %s", counts, extra={"run_id": run_id, "layer": "gold"})
+    return counts
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build Gold layer star schema and aggregations.")
     parser.add_argument("--run-id", default=None)
     args = parser.parse_args()
 
-    run_id = args.run_id or new_run_id("gold")
     spark = build_spark_session("stratum-gold-models")
-    ensure_gold_tables(spark)
-    counts = build_gold_models(spark, run_id)
-    logger.info(f"Gold build complete: {counts}", extra={"run_id": run_id, "layer": "gold"})
-    spark.stop()
+    try:
+        run_gold(spark, args.run_id or new_run_id("gold"))
+    finally:
+        spark.stop()
 
 
 if __name__ == "__main__":

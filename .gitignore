@@ -6,6 +6,7 @@
 # Python
 __pycache__/
 *.py[cod]
+*.egg-info/
 *$py.class
 .venv/
 venv/
@@ -33,6 +34,10 @@ orchestration/plugins/__pycache__/
 data/raw/*.parquet
 data/raw/*.csv
 data/raw/*.json
+data/raw/synthetic/
+data/landing/
+data/connector-state/
+benchmarks/results/
 *.db
 *.sqlite
 .DS_Store

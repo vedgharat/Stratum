@@ -5,13 +5,15 @@ from __future__ import annotations
 import argparse
 import os
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 import requests
-from pyspark.sql import DataFrame, SparkSession
 
-from ingestion.logging_utils import get_logger
-from processing.spark_session import build_spark_session
+from ingestion.logging_utils import get_logger, new_run_id
+
+if TYPE_CHECKING:
+    from pyspark.sql import DataFrame, SparkSession
 
 logger = get_logger(__name__)
 
@@ -22,6 +24,10 @@ DEFAULT_MANAGED_TABLES = [
     "nessie.gold.agg_hourly_demand",
     "nessie.gold.agg_daily_revenue",
 ]
+NESSIE_GC_REASON = "Use reference-aware Nessie GC to preserve files shared across branches and tags."
+DEFAULT_EXPIRE_HOURS = 168
+DEFAULT_RETAIN_LAST = 5
+DEFAULT_ORPHAN_HOURS = 72
 
 
 def _split_table_ref(full_name: str) -> tuple[str, str]:
@@ -32,6 +38,12 @@ def _split_table_ref(full_name: str) -> tuple[str, str]:
     if len(parts) == 2:
         return "nessie", full_name
     raise ValueError(f"Expected catalog.namespace.table or namespace.table, got {full_name!r}")
+
+
+def _is_nessie_catalog(spark: SparkSession, catalog: str) -> bool:
+    return catalog.lower() == "nessie" or spark.conf.get(
+        f"spark.sql.catalog.{catalog}.catalog-impl", ""
+    ) == "org.apache.iceberg.nessie.NessieCatalog"
 
 
 def list_snapshots(spark: SparkSession, table: str) -> list[dict[str, Any]]:
@@ -105,11 +117,14 @@ def rewrite_manifests(spark: SparkSession, table: str) -> dict[str, Any]:
 def expire_snapshots(
     spark: SparkSession,
     table: str,
-    older_than_hours: int = 168,
-    retain_last: int = 5,
+    older_than_hours: int = DEFAULT_EXPIRE_HOURS,
+    retain_last: int = DEFAULT_RETAIN_LAST,
 ) -> dict[str, Any]:
+    """Expire snapshots for a standalone Iceberg catalog or report Nessie GC delegation."""
     catalog, tbl = _split_table_ref(table)
-    cutoff = (datetime.now(timezone.utc) - timedelta(hours=older_than_hours)).strftime("%Y-%m-%d %H:%M:%S")
+    if _is_nessie_catalog(spark, catalog):
+        return {"status": "skipped", "reason": NESSIE_GC_REASON}
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=older_than_hours)).isoformat(sep=" ")
     res = spark.sql(
         f"""
         CALL {catalog}.system.expire_snapshots(
@@ -125,10 +140,13 @@ def expire_snapshots(
 def remove_orphan_files(
     spark: SparkSession,
     table: str,
-    older_than_hours: int = 72,
+    older_than_hours: int = DEFAULT_ORPHAN_HOURS,
 ) -> list[str]:
+    """Remove orphan files for a standalone Iceberg catalog."""
     catalog, tbl = _split_table_ref(table)
-    cutoff = (datetime.now(timezone.utc) - timedelta(hours=older_than_hours)).strftime("%Y-%m-%d %H:%M:%S")
+    if _is_nessie_catalog(spark, catalog):
+        raise ValueError(NESSIE_GC_REASON)
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=older_than_hours)).isoformat(sep=" ")
     rows = spark.sql(
         f"""
         CALL {catalog}.system.remove_orphan_files(
@@ -158,57 +176,78 @@ def table_storage_stats(spark: SparkSession, table: str) -> dict[str, Any]:
 
 # --- Nessie Catalog-Level Branching & Promotion (REST v2 + Spark SQL) ---
 
-def nessie_list_references(nessie_uri: str | None = None) -> list[dict[str, Any]]:
+def _nessie_trees_uri(nessie_uri: str | None) -> str:
     base = (nessie_uri or os.getenv("NESSIE_URI", "http://nessie:19120/api/v2")).rstrip("/")
-    resp = requests.get(f"{base}/trees", timeout=15)
+    return f"{base}/trees"
+
+
+def nessie_list_references(nessie_uri: str | None = None) -> list[dict[str, Any]]:
+    resp = requests.get(_nessie_trees_uri(nessie_uri), timeout=15)
     resp.raise_for_status()
     return resp.json().get("references", [])
 
 
-def nessie_create_branch(branch_name: str, from_ref: str = "main", nessie_uri: str | None = None) -> dict[str, Any]:
-    base = (nessie_uri or os.getenv("NESSIE_URI", "http://nessie:19120/api/v2")).rstrip("/")
-    ref_resp = requests.get(f"{base}/trees/{from_ref}", timeout=15)
-    ref_resp.raise_for_status()
-    from_hash = ref_resp.json()["reference"]["hash"]
-    create_resp = requests.post(
-        f"{base}/trees",
-        params={"name": branch_name, "type": "BRANCH"},
-        json={"type": "BRANCH", "name": branch_name, "hash": from_hash},
-        timeout=15,
-    )
-    if create_resp.status_code == 409:
-        # Already exists; fetch current ref
-        return requests.get(f"{base}/trees/{branch_name}", timeout=15).json()["reference"]
-    create_resp.raise_for_status()
-    return create_resp.json().get("reference", {})
+def nessie_get_reference(reference: str, nessie_uri: str | None = None) -> dict[str, Any]:
+    resp = requests.get(f"{_nessie_trees_uri(nessie_uri)}/{quote(reference, safe='')}", timeout=15)
+    resp.raise_for_status()
+    return resp.json()["reference"]
 
 
-def nessie_create_tag(tag_name: str, from_ref: str = "main", nessie_uri: str | None = None) -> dict[str, Any]:
-    base = (nessie_uri or os.getenv("NESSIE_URI", "http://nessie:19120/api/v2")).rstrip("/")
-    ref_resp = requests.get(f"{base}/trees/{from_ref}", timeout=15)
-    ref_resp.raise_for_status()
-    from_hash = ref_resp.json()["reference"]["hash"]
-    create_resp = requests.post(
-        f"{base}/trees",
-        params={"name": tag_name, "type": "TAG"},
-        json={"type": "TAG", "name": tag_name, "hash": from_hash},
+def _create_nessie_reference(
+    name: str,
+    reference_type: str,
+    from_ref: str,
+    nessie_uri: str | None,
+    from_hash: str | None,
+) -> dict[str, Any]:
+    source = nessie_get_reference(from_ref, nessie_uri)
+    response = requests.post(
+        _nessie_trees_uri(nessie_uri),
+        params={"name": name, "type": reference_type},
+        json={"type": source["type"], "name": source["name"], "hash": from_hash or source["hash"]},
         timeout=15,
     )
-    create_resp.raise_for_status()
-    return create_resp.json().get("reference", {})
+    if response.status_code == 409 and reference_type == "BRANCH":
+        existing = nessie_get_reference(name, nessie_uri)
+        if existing["type"] == "BRANCH" and (from_hash is None or existing["hash"] == from_hash):
+            return existing
+    response.raise_for_status()
+    return response.json()["reference"]
+
+
+def nessie_create_branch(
+    branch_name: str,
+    from_ref: str = "main",
+    nessie_uri: str | None = None,
+    *,
+    from_hash: str | None = None,
+) -> dict[str, Any]:
+    return _create_nessie_reference(branch_name, "BRANCH", from_ref, nessie_uri, from_hash)
+
+
+def nessie_create_tag(
+    tag_name: str,
+    from_ref: str = "main",
+    nessie_uri: str | None = None,
+    *,
+    from_hash: str | None = None,
+) -> dict[str, Any]:
+    return _create_nessie_reference(tag_name, "TAG", from_ref, nessie_uri, from_hash)
 
 
 def nessie_merge_branch(
     from_branch: str,
     into_branch: str = "main",
     nessie_uri: str | None = None,
+    *,
+    source_hash: str | None = None,
 ) -> dict[str, Any]:
-    base = (nessie_uri or os.getenv("NESSIE_URI", "http://nessie:19120/api/v2")).rstrip("/")
-    src = requests.get(f"{base}/trees/{from_branch}", timeout=15).json()["reference"]
-    dst = requests.get(f"{base}/trees/{into_branch}", timeout=15).json()["reference"]
+    """Promote a validated source commit onto the current target branch."""
+    source_hash = source_hash or nessie_get_reference(from_branch, nessie_uri)["hash"]
+    target_hash = nessie_get_reference(into_branch, nessie_uri)["hash"]
     merge_resp = requests.post(
-        f"{base}/trees/{into_branch}@{dst['hash']}/history/merge",
-        json={"fromRefName": from_branch, "fromHash": src["hash"]},
+        f"{_nessie_trees_uri(nessie_uri)}/{quote(into_branch, safe='')}@{target_hash}/history/merge",
+        json={"fromRefName": from_branch, "fromHash": source_hash},
         timeout=15,
     )
     merge_resp.raise_for_status()
@@ -218,52 +257,108 @@ def nessie_merge_branch(
 def run_maintenance(
     spark: SparkSession,
     tables: list[str],
-    expire_hours: int = 168,
-    retain_last: int = 5,
-    orphan_hours: int = 72,
+    expire_hours: int = DEFAULT_EXPIRE_HOURS,
+    retain_last: int = DEFAULT_RETAIN_LAST,
+    orphan_hours: int = DEFAULT_ORPHAN_HOURS,
     run_orphan_cleanup: bool = False,
 ) -> list[dict[str, Any]]:
+    """Run retryable Iceberg maintenance and report changes for each configured table."""
+    if expire_hours < 0 or retain_last < 1 or orphan_hours < 0:
+        raise ValueError("Maintenance ages must be non-negative and retain_last must be at least 1")
+
     results: list[dict[str, Any]] = []
     for tbl in tables:
         before = table_storage_stats(spark, tbl)
         compact_res = compact_data_files(spark, tbl)
         manifest_res = rewrite_manifests(spark, tbl)
         expire_res = expire_snapshots(spark, tbl, older_than_hours=expire_hours, retain_last=retain_last)
-        orphans = remove_orphan_files(spark, tbl, older_than_hours=orphan_hours) if run_orphan_cleanup else []
-        after = table_storage_stats(spark, tbl)
-        results.append(
-            {
-                "table": tbl,
-                "before": before,
-                "compact": compact_res,
-                "rewrite_manifests": manifest_res,
-                "expire_snapshots": expire_res,
-                "orphan_files_removed": len(orphans),
-                "after": after,
-            }
-        )
+        result = {
+            "table": tbl,
+            "before": before,
+            "compact": compact_res,
+            "rewrite_manifests": manifest_res,
+            "expire_snapshots": expire_res,
+            "orphan_files_removed": 0,
+        }
+        if run_orphan_cleanup:
+            if expire_res.get("status") == "skipped":
+                result["orphan_cleanup"] = expire_res
+            else:
+                result["orphan_files_removed"] = len(
+                    remove_orphan_files(spark, tbl, older_than_hours=orphan_hours)
+                )
+        result["after"] = table_storage_stats(spark, tbl)
+        results.append(result)
     return results
 
 
-def main() -> None:
+def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run Iceberg table maintenance.")
-    parser.add_argument("--tables", nargs="*", default=DEFAULT_MANAGED_TABLES)
-    parser.add_argument("--expire-hours", type=int, default=168)
-    parser.add_argument("--retain-last", type=int, default=5)
-    parser.add_argument("--orphan-cleanup", action="store_true")
+    parser.add_argument("--action", choices=("maintain", "compact", "rollback"), default="maintain")
+    parser.add_argument("--tables", nargs="+", help="Qualified Iceberg table names.")
+    parser.add_argument("--snapshot-id", type=int, help="Target snapshot for a rollback.")
+    parser.add_argument(
+        "--expire-hours",
+        type=int,
+        default=os.getenv("ICEBERG_MAINTENANCE_EXPIRE_HOURS", DEFAULT_EXPIRE_HOURS),
+    )
+    parser.add_argument(
+        "--retain-last", type=int, default=os.getenv("ICEBERG_MAINTENANCE_RETAIN_LAST", DEFAULT_RETAIN_LAST)
+    )
+    parser.add_argument(
+        "--orphan-hours",
+        type=int,
+        default=os.getenv("ICEBERG_MAINTENANCE_ORPHAN_HOURS", DEFAULT_ORPHAN_HOURS),
+    )
+    parser.add_argument(
+        "--orphan-cleanup", action="store_true", help="Remove orphan files from standalone Iceberg catalogs."
+    )
+    parser.add_argument("--run-id", help="Identifier shared with the caller's logs.")
     args = parser.parse_args()
+    if args.action == "rollback":
+        if args.tables is None or len(args.tables) != 1:
+            parser.error("rollback requires exactly one explicit table in --tables")
+        if args.snapshot_id is None:
+            parser.error("rollback requires --snapshot-id")
+        if not 0 < args.snapshot_id < 2**63:
+            parser.error("rollback requires a positive snapshot ID in the signed 64-bit range")
+    elif args.snapshot_id is not None:
+        parser.error("--snapshot-id requires --action rollback")
+    return args
+
+
+def main() -> None:
+    args = _parse_args()
+    configured_tables = os.getenv("ICEBERG_MAINTENANCE_TABLES", "")
+    default_tables = [table.strip() for table in configured_tables.split(",") if table.strip()]
+    tables = args.tables or default_tables or DEFAULT_MANAGED_TABLES
+
+    from processing.spark_session import build_spark_session
 
     spark = build_spark_session("stratum-iceberg-maintenance")
-    report = run_maintenance(
-        spark,
-        tables=args.tables,
-        expire_hours=args.expire_hours,
-        retain_last=args.retain_last,
-        run_orphan_cleanup=args.orphan_cleanup,
-    )
-    for item in report:
-        logger.info(f"Maintenance report for {item['table']}: {item}")
-    spark.stop()
+    run_id = args.run_id or new_run_id("maintenance")
+    try:
+        if args.action == "rollback":
+            (table,) = tables
+            report = [{"table": table, "rollback": rollback_to_snapshot(spark, table, args.snapshot_id)}]
+        elif args.action == "compact":
+            report = [{"table": table, "compact": compact_data_files(spark, table)} for table in tables]
+        else:
+            report = run_maintenance(
+                spark,
+                tables=tables,
+                expire_hours=args.expire_hours,
+                retain_last=args.retain_last,
+                orphan_hours=args.orphan_hours,
+                run_orphan_cleanup=args.orphan_cleanup,
+            )
+        for item in report:
+            logger.info(
+                "Iceberg maintenance completed",
+                extra={"run_id": run_id, "extra_fields": {"action": args.action, **item}},
+            )
+    finally:
+        spark.stop()
 
 
 if __name__ == "__main__":

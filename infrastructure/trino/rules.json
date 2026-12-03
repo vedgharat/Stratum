@@ -1,4 +1,10 @@
 {
+  "system_information": [
+    {
+      "user": "stratum_metrics",
+      "allow": ["read"]
+    }
+  ],
   "catalogs": [
     {
       "user": "admin|data_engineer|trino|dbt",
@@ -6,6 +12,11 @@
     },
     {
       "user": "data_analyst|superset",
+      "catalog": "nessie",
+      "allow": "read-only"
+    },
+    {
+      "user": "stratum_read",
       "catalog": "nessie",
       "allow": "read-only"
     },
@@ -26,13 +37,17 @@
       "owner": true
     },
     {
-      "user": "data_analyst|superset",
+      "user": "data_analyst",
       "schema": "bronze|silver|gold|smoke",
       "owner": false
     },
     {
-      "user": "viewer",
+      "user": "viewer|superset",
       "schema": "gold",
+      "owner": false
+    },
+    {
+      "user": "stratum_read",
       "owner": false
     }
   ],
@@ -42,13 +57,18 @@
       "privileges": ["SELECT", "INSERT", "DELETE", "UPDATE", "OWNERSHIP", "GRANT_SELECT"]
     },
     {
-      "user": "data_analyst|superset",
+      "user": "data_analyst",
       "schema": "bronze|silver|gold|smoke",
       "privileges": ["SELECT"]
     },
     {
-      "user": "viewer",
+      "user": "viewer|superset",
       "schema": "gold",
+      "privileges": ["SELECT"]
+    },
+    {
+      "user": "stratum_read",
+      "catalog": "nessie",
       "privileges": ["SELECT"]
     },
     {

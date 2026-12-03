@@ -1,7 +1,15 @@
-SHELL := /bin/zsh
+SHELL := /bin/sh
 COMPOSE := docker compose --env-file .env
+PYTHON ?= python3
+SPARK_WORKERS ?= 1
+RAW_DIR ?= data/raw
+TRIP_LIMIT ?= 50000
+BATCH_ARGS ?=
+SYNTHETIC_ROWS ?= 1000
+SYNTHETIC_ARGS := --trips-file synthetic_yellow_tripdata_2025-01.parquet --weather-file synthetic_nyc_weather_2025_01.json --source-system synthetic_taxi
+SPARK_SUBMIT := $(COMPOSE) --profile core exec -T spark-master /opt/spark/bin/spark-submit
 
-.PHONY: help env build-spark up-core up-streaming up-orchestration up-app up-monitoring up-governance up-bi up-full down logs ps smoke-core test-unit test-integration test-e2e lint clean
+.PHONY: help env build-spark up-core up-streaming up-orchestration up-app up-monitoring up-governance up-bi up-full down logs ps smoke-core batch fetch-data demo-batch demo-iceberg demo-stream test-unit test-integration test-e2e test-fault lint clean
 
 help:
 	@echo "Stratum Distributed Lakehouse Platform"
@@ -22,39 +30,46 @@ help:
 	@echo ""
 	@echo "Verification & Pipelines:"
 	@echo "  make smoke-core       Run Phase 1 Spark <-> Iceberg <-> Nessie <-> MinIO <-> Trino test"
+	@echo "  make fetch-data       Download TLC trips, taxi zones and weather"
+	@echo "  make batch            Build the Bronze, Silver and Gold taxi tables"
+	@echo "  make demo-batch       Generate offline fixtures and run the full taxi batch"
+	@echo "  make demo-iceberg     Verify time travel, compaction and Nessie promotion"
+	@echo "  make demo-stream      Produce synthetic Kafka events for the running stream"
 	@echo "  make test-unit        Run unit test suite"
 	@echo "  make test-integration Run integration tests"
 	@echo "  make test-e2e         Run end-to-end acceptance tests"
 
 env:
-	@test -f .env || cp .env.example .env
+	$(PYTHON) scripts/setup_env.py
 
 build-spark: env
 	$(COMPOSE) build spark-master spark-worker
 
 up-core: env
-	$(COMPOSE) --profile core up -d
+	$(COMPOSE) --profile core up -d --wait --scale spark-worker=$(SPARK_WORKERS)
 
 up-streaming: env
-	$(COMPOSE) --profile core --profile streaming up -d
+	$(COMPOSE) --profile core --profile streaming up -d --wait
 
 up-orchestration: env
-	$(COMPOSE) --profile core --profile orchestration up -d
+	$(COMPOSE) --profile core --profile orchestration up -d --wait
 
 up-app: env
-	$(COMPOSE) --profile core --profile application up -d
+	$(COMPOSE) --profile core --profile application up -d --wait
 
 up-monitoring: env
-	$(COMPOSE) --profile core --profile monitoring up -d
+	$(COMPOSE) --profile core --profile monitoring up -d --wait
 
 up-governance: env
-	$(COMPOSE) --profile core --profile governance up -d
+	$(COMPOSE) --profile core --profile governance up -d --wait
 
 up-bi: env
-	$(COMPOSE) --profile core --profile bi up -d
+	$(COMPOSE) --profile core --profile bi up --build -d --wait
+	$(COMPOSE) --profile core --profile bi exec -T superset bash /opt/stratum-bi/seed_dashboard.sh
 
 up-full: env
-	$(COMPOSE) --profile full up -d
+	$(COMPOSE) --profile full up -d --wait
+	$(COMPOSE) --profile full exec -T superset bash /opt/stratum-bi/seed_dashboard.sh
 
 down:
 	$(COMPOSE) --profile full down
@@ -65,17 +80,39 @@ ps:
 logs:
 	$(COMPOSE) --profile full logs -f --tail=100
 
-smoke-core:
+smoke-core: env
 	./scripts/smoke_core.sh
 
+fetch-data:
+	$(PYTHON) -m scripts.fetch_sample_data --raw-dir "$(RAW_DIR)"
+
+batch: env
+	$(SPARK_SUBMIT) /opt/stratum/processing/batch_pipeline.py --raw-dir "$(RAW_DIR)" --limit-rows "$(TRIP_LIMIT)" $(BATCH_ARGS)
+
+demo-batch: env
+	$(PYTHON) -m scripts.fetch_sample_data --synthetic --rows "$(SYNTHETIC_ROWS)"
+	$(SPARK_SUBMIT) /opt/stratum/processing/batch_pipeline.py --raw-dir data/raw/synthetic --limit-rows 0 $(SYNTHETIC_ARGS)
+
+demo-iceberg: env
+	$(SPARK_SUBMIT) /opt/stratum/scripts/demo_advanced_iceberg.py
+
+demo-stream: env
+	$(COMPOSE) --profile core --profile streaming exec -T streaming python -m ingestion.streaming.producer
+
 test-unit:
-	pytest tests/unit -v
+	$(PYTHON) -m pytest tests/unit -v
 
 test-integration:
-	pytest tests/integration -v
+	$(PYTHON) -m pytest tests/integration -v
 
 test-e2e:
-	pytest tests/end_to_end -v
+	$(PYTHON) -m pytest tests/end_to_end -v
+
+test-fault:
+	$(PYTHON) -m pytest tests/fault_injection -v
+
+lint:
+	$(PYTHON) -m ruff check --isolated --select E4,E7,E9,F backend benchmarks governance ingestion orchestration processing quality scripts tests
 
 clean:
 	$(COMPOSE) --profile full down -v --remove-orphans

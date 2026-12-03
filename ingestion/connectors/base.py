@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from decimal import Decimal
 from enum import Enum
 from typing import Any, Callable, Dict, Iterable, List, Literal, Optional
 
@@ -16,6 +18,10 @@ from pydantic import BaseModel, Field
 from ingestion.logging_utils import get_logger
 
 logger = get_logger(__name__)
+
+INTEGER_TYPES = ("int", "integer", "bigint", "long")
+NUMBER_TYPES = ("float", "double", "decimal")
+TIMESTAMP_TYPES = ("timestamp", "datetime")
 
 
 class IngestionMode(str, Enum):
@@ -38,7 +44,10 @@ class ConnectorConfig(BaseModel):
     mode: IngestionMode = IngestionMode.INCREMENTAL
     batch_size: int = Field(default=10_000, ge=1, le=1_000_000)
     primary_keys: List[str] = Field(default_factory=list)
-    watermark_column: Optional[str] = None
+    watermark_column: Optional[str] = Field(
+        default=None,
+        description="Incremental cursor column. Declare its type in column_types for numeric or time ordering.",
+    )
     required_columns: List[str] = Field(default_factory=list)
     column_types: Dict[str, str] = Field(default_factory=dict)
     schema_version: str = "1.0.0"
@@ -78,7 +87,7 @@ class IngestionMetrics:
     records_written: int = 0
     batches_processed: int = 0
     duration_seconds: float = 0.0
-    status: Literal["success", "partial", "failed"] = "success"
+    status: Literal["running", "success", "partial", "failed"] = "success"
     checkpoint_before: str | None = None
     checkpoint_after: str | None = None
     error_message: str | None = None
@@ -128,10 +137,13 @@ def _coerce_value(val: Any, target_type: str) -> Any:
     if val is None or val == "":
         return None
     t = target_type.lower()
-    if t in ("int", "integer", "bigint", "long"):
-        return int(float(val)) if isinstance(val, str) and "." in val else int(val)
-    if t in ("float", "double", "decimal"):
-        return float(val)
+    if t in INTEGER_TYPES:
+        return int(Decimal(val)) if isinstance(val, str) and "." in val else int(val)
+    if t in NUMBER_TYPES:
+        number = float(val)
+        if not math.isfinite(number):
+            raise ValueError("Expected a finite number")
+        return number
     if t in ("bool", "boolean"):
         if isinstance(val, bool):
             return val
@@ -143,12 +155,16 @@ def _coerce_value(val: Any, target_type: str) -> Any:
         raise ValueError(f"Invalid boolean literal: {val!r}")
     if t in ("str", "string"):
         return str(val)
-    if t in ("timestamp", "datetime"):
+    if t in TIMESTAMP_TYPES:
         if isinstance(val, datetime):
             return val.isoformat()
         text = str(val).strip()
         # Validate ISO-like timestamp parsing
-        datetime.fromisoformat(text.replace("Z", "+00:00"))
+        datetime.fromisoformat(text)
+        return text
+    if t == "date":
+        text = str(val).strip()
+        date.fromisoformat(text)
         return text
     return val
 
@@ -166,12 +182,79 @@ class BaseConnector(ABC):
         self,
         checkpoint: str | None = None,
         run_id: str | None = None,
-    ) -> Iterable[list[dict[str, Any]]]:
+    ) -> Iterable[list[Any]]:
         """Yield raw record batches respecting batch_size, mode, and optional checkpoint."""
+
+    def _watermark_key(self, value: Any) -> str | Decimal | datetime | date:
+        dtype = self.config.column_types.get(self.config.watermark_column, "").lower()
+        if dtype in INTEGER_TYPES:
+            return Decimal(_coerce_value(value, dtype))
+        if dtype in NUMBER_TYPES:
+            key = Decimal(str(value))
+            if not key.is_finite():
+                raise ValueError("Expected a finite watermark")
+            return key
+        if dtype in TIMESTAMP_TYPES:
+            timestamp = datetime.fromisoformat(str(value).strip())
+            if timestamp.tzinfo is None:
+                return timestamp.replace(tzinfo=timezone.utc)
+            return timestamp.astimezone(timezone.utc)
+        if dtype == "date":
+            return date.fromisoformat(str(value).strip())
+        return str(value)
+
+    def latest_watermark(self, current: str | None, candidate: str | None) -> str | None:
+        if candidate is None:
+            return current
+        candidate_key = self._watermark_key(candidate)
+        if current is None or candidate_key > self._watermark_key(current):
+            return candidate
+        return current
+
+    def filter_watermark(self, rows: Iterable[Any], checkpoint: str | None) -> Iterable[Any]:
+        """Filter a source window, preserving invalid cursors for quarantine."""
+        column = self.config.watermark_column
+        if not column or self.config.mode == IngestionMode.FULL:
+            yield from rows
+            return
+
+        incremental = self.config.mode == IngestionMode.INCREMENTAL
+        start = checkpoint if incremental else self.config.backfill_start
+        end = None if incremental else self.config.backfill_end
+        start_key = self._watermark_key(start) if start is not None else None
+        end_key = self._watermark_key(end) if end is not None else None
+        if start_key is not None and end_key is not None and start_key > end_key:
+            raise ValueError("Backfill start is after backfill end")
+
+        for row in rows:
+            value = row.get(column) if isinstance(row, dict) else None
+            if value in (None, ""):
+                yield row
+                continue
+            try:
+                key = self._watermark_key(value)
+            except (ArithmeticError, TypeError, ValueError):
+                yield row
+                continue
+            if start_key is not None and (key < start_key or (incremental and key == start_key)):
+                continue
+            if end_key is not None and key > end_key:
+                continue
+            yield row
+
+    def batch_records(self, rows: Iterable[Any]) -> Iterable[list[Any]]:
+        batch: list[Any] = []
+        for row in rows:
+            batch.append(row)
+            if len(batch) >= self.config.batch_size:
+                yield batch
+                batch = []
+        if batch:
+            yield batch
 
     def validate_and_enrich(
         self,
-        raw_records: list[dict[str, Any]],
+        raw_records: list[Any],
         run_id: str,
     ) -> ValidatedBatch:
         """Validate schema constraints, separate malformed records, and attach Bronze metadata."""
@@ -181,11 +264,24 @@ class BaseConnector(ABC):
         ingested_at = datetime.now(timezone.utc).isoformat()
 
         for row in raw_records:
-            if not isinstance(row, dict):
+            raw_payload = json.dumps(row, default=str)
+            try:
+                if not isinstance(row, dict):
+                    raise ValueError("Record is not a JSON object/mapping")
+                if row.get("_corrupt_record") is not None:
+                    raw_payload = str(row["_corrupt_record"])
+                    raise ValueError("Malformed source record")
+                typed_row = self._validate_columns(row)
+                wm_col = self.config.watermark_column
+                if wm_col and row.get(wm_col) not in (None, ""):
+                    value = row[wm_col]
+                    watermark = value.isoformat() if isinstance(value, date) else str(value)
+                    max_wm = self.latest_watermark(max_wm, watermark)
+            except (ArithmeticError, TypeError, ValueError) as exc:
                 quarantined.append(
                     QuarantinedRecord(
-                        raw_payload=str(row),
-                        error_reason="Record is not a JSON object/mapping",
+                        raw_payload=raw_payload,
+                        error_reason=str(exc),
                         source_system=self.config.name,
                         dataset_name=self.config.dataset_name,
                         schema_version=self.config.schema_version,
@@ -194,71 +290,14 @@ class BaseConnector(ABC):
                 )
                 continue
 
-            if "_corrupt_record" in row and row["_corrupt_record"] is not None:
-                quarantined.append(
-                    QuarantinedRecord(
-                        raw_payload=str(row["_corrupt_record"]),
-                        error_reason="Malformed source record",
-                        source_system=self.config.name,
-                        dataset_name=self.config.dataset_name,
-                        schema_version=self.config.schema_version,
-                        run_id=run_id,
-                    )
-                )
-                continue
-
-            missing = [col for col in self.config.required_columns if row.get(col) in (None, "")]
-            if missing:
-                quarantined.append(
-                    QuarantinedRecord(
-                        raw_payload=json.dumps(row, default=str),
-                        error_reason=f"Missing required columns: {missing}",
-                        source_system=self.config.name,
-                        dataset_name=self.config.dataset_name,
-                        schema_version=self.config.schema_version,
-                        run_id=run_id,
-                    )
-                )
-                continue
-
-            typed_row = dict(row)
-            type_error: str | None = None
-            for col, dtype in self.config.column_types.items():
-                if col in typed_row:
-                    try:
-                        typed_row[col] = _coerce_value(typed_row[col], dtype)
-                    except (ValueError, TypeError) as exc:
-                        type_error = f"Column '{col}' expected {dtype}: {exc}"
-                        break
-
-            if type_error:
-                quarantined.append(
-                    QuarantinedRecord(
-                        raw_payload=json.dumps(row, default=str),
-                        error_reason=type_error,
-                        source_system=self.config.name,
-                        dataset_name=self.config.dataset_name,
-                        schema_version=self.config.schema_version,
-                        run_id=run_id,
-                    )
-                )
-                continue
-
-            wm_col = self.config.watermark_column
-            if wm_col and typed_row.get(wm_col) is not None:
-                wm_val = str(typed_row[wm_col])
-                if max_wm is None or wm_val > max_wm:
-                    max_wm = wm_val
-
-            event_id = compute_event_id(typed_row, self.config.primary_keys, self.config.name)
             enriched = {
-                "event_id": event_id,
+                **typed_row,
+                "event_id": compute_event_id(typed_row, self.config.primary_keys, self.config.name),
                 "source_system": self.config.name,
                 "schema_version": self.config.schema_version,
                 "ingestion_run_id": run_id,
                 "ingested_at": ingested_at,
-                "raw_payload": json.dumps(row, default=str),
-                **typed_row,
+                "raw_payload": raw_payload,
             }
             valid.append(enriched)
 
@@ -267,3 +306,18 @@ class BaseConnector(ABC):
             quarantined_records=quarantined,
             max_watermark=max_wm,
         )
+
+    def _validate_columns(self, row: dict[str, Any]) -> dict[str, Any]:
+        required = self.config.required_columns
+        missing = [col for col in required if row.get(col) in (None, "")]
+        if missing:
+            raise ValueError(f"Missing required columns: {missing}")
+
+        typed = dict(row)
+        for column, dtype in self.config.column_types.items():
+            if column in typed:
+                try:
+                    typed[column] = _coerce_value(typed[column], dtype)
+                except (ArithmeticError, TypeError, ValueError) as exc:
+                    raise ValueError(f"Column '{column}' expected {dtype}: {exc}") from exc
+        return typed

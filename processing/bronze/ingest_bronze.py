@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
-from pyspark.sql.types import DoubleType, IntegerType, StringType, StructField, StructType, TimestampType
+from pyspark.sql.types import DoubleType, IntegerType, StringType, StructField, StructType
 
 from ingestion.logging_utils import get_logger, new_run_id
+from processing.bronze.quarantine import merge_quarantine
 from processing.spark_session import build_spark_session
 
 logger = get_logger(__name__)
@@ -144,14 +144,18 @@ def ingest_taxi_zones(spark: SparkSession, csv_path: str, run_id: str) -> int:
         MERGE INTO nessie.bronze.taxi_zones_raw t
         USING stg_zones s
         ON t.location_id = s.location_id
-        WHEN MATCHED THEN UPDATE SET *
+        WHEN MATCHED AND NOT (
+            t.borough <=> s.borough AND t.zone <=> s.zone AND t.service_zone <=> s.service_zone
+        ) THEN UPDATE SET *
         WHEN NOT MATCHED THEN INSERT *
         """
     )
     return enriched.count()
 
 
-def ingest_weather_json(spark: SparkSession, json_path: str, run_id: str) -> int:
+def ingest_weather_json(
+    spark: SparkSession, json_path: str, run_id: str, source_system: str = "open_meteo_nyc"
+) -> int:
     raw = json.loads(Path(json_path).read_text(encoding="utf-8"))
     hourly = raw.get("hourly", {})
     times = hourly.get("time", [])
@@ -179,11 +183,12 @@ def ingest_weather_json(spark: SparkSession, json_path: str, run_id: str) -> int
             StructField("wind_speed_10m", DoubleType(), True),
         ]
     )
+    event_source = "open_meteo" if source_system == "open_meteo_nyc" else source_system
     df = (
         spark.createDataFrame(rows, schema=schema)
         .withColumn("weather_ts", F.to_timestamp("weather_ts"))
-        .withColumn("event_id", F.sha2(F.concat_ws(":", F.lit("open_meteo"), F.col("weather_ts").cast("string")), 256))
-        .withColumn("source_system", F.lit("open_meteo_nyc"))
+        .withColumn("event_id", F.sha2(F.concat_ws(":", F.lit(event_source), F.col("weather_ts").cast("string")), 256))
+        .withColumn("source_system", F.lit(source_system))
         .withColumn("schema_version", F.lit("1.0.0"))
         .withColumn("ingestion_run_id", F.lit(run_id))
         .withColumn("ingested_at", F.current_timestamp())
@@ -194,7 +199,10 @@ def ingest_weather_json(spark: SparkSession, json_path: str, run_id: str) -> int
         MERGE INTO nessie.bronze.weather_hourly_raw t
         USING stg_weather s
         ON t.event_id = s.event_id
-        WHEN MATCHED THEN UPDATE SET *
+        WHEN MATCHED AND NOT (
+            t.temperature_2m <=> s.temperature_2m AND t.precipitation <=> s.precipitation
+            AND t.rain <=> s.rain AND t.snowfall <=> s.snowfall AND t.wind_speed_10m <=> s.wind_speed_10m
+        ) THEN UPDATE SET *
         WHEN NOT MATCHED THEN INSERT *
         """
     )
@@ -208,7 +216,7 @@ def ingest_taxi_trips_parquet(
     source_system: str = "nyc_tlc_yellow",
     limit_rows: int | None = None,
 ) -> tuple[int, int]:
-    """Ingest NYC TLC Parquet or synthetic Parquet/JSONL into Bronze with quarantine routing."""
+    """Ingest TLC-compatible Parquet and preserve the original columns in the payload."""
     df = spark.read.parquet(parquet_path)
     if limit_rows is not None and limit_rows > 0:
         df = df.limit(limit_rows)
@@ -218,7 +226,11 @@ def ingest_taxi_trips_parquet(
     airport_col = cols_lower.get("airport_fee")
     trip_id_col = cols_lower.get("trip_id")
 
-    staged = df.select(
+    source_columns = df.columns
+    staged = df.withColumn(
+        "raw_payload", F.to_json(F.struct(*source_columns), {"ignoreNullFields": "false"})
+    ).select(
+        "raw_payload",
         (F.col(trip_id_col).cast("string") if trip_id_col else F.lit(None).cast("string")).alias("trip_id"),
         F.col(cols_lower["vendorid"]).cast(IntegerType()).alias("vendor_id"),
         F.to_timestamp(F.col(cols_lower["tpep_pickup_datetime"])).alias("tpep_pickup_datetime"),
@@ -237,12 +249,10 @@ def ingest_taxi_trips_parquet(
         F.col(cols_lower["tolls_amount"]).cast(DoubleType()).alias("tolls_amount"),
         F.col(cols_lower["improvement_surcharge"]).cast(DoubleType()).alias("improvement_surcharge"),
         F.col(cols_lower["total_amount"]).cast(DoubleType()).alias("total_amount"),
-        F.col(cols_lower["congestion_surcharge"]).cast(DoubleType()).alias("congestion_surcharge"),
+        (F.col(cols_lower["congestion_surcharge"]).cast(DoubleType())
+         if "congestion_surcharge" in cols_lower else F.lit(None).cast(DoubleType())).alias("congestion_surcharge"),
         (F.col(airport_col).cast(DoubleType()) if airport_col else F.lit(0.0)).alias("airport_fee"),
     )
-
-    # Split malformed vs valid Bronze records (preserve raw JSON payload for every row)
-    with_payload = staged.withColumn("raw_payload", F.to_json(F.struct(*staged.columns)))
 
     invalid_cond = (
         F.col("tpep_pickup_datetime").isNull()
@@ -250,10 +260,13 @@ def ingest_taxi_trips_parquet(
         | F.col("pu_location_id").isNull()
         | F.col("do_location_id").isNull()
         | F.col("total_amount").isNull()
+        | F.isnan("total_amount")
+        | (F.abs(F.col("total_amount")) == float("inf"))
     )
 
-    bad_df = with_payload.filter(invalid_cond).select(
-        F.sha2(F.concat_ws(":", F.lit(run_id), F.col("raw_payload")), 256).alias("quarantine_id"),
+    bad_df = staged.filter(invalid_cond).select(
+        F.sha2(F.concat_ws(":", F.lit("bronze"), F.lit(source_system), F.col("raw_payload")), 256)
+        .alias("quarantine_id"),
         F.lit(run_id).alias("run_id"),
         F.lit(source_system).alias("source_system"),
         F.lit("taxi_trips_raw").alias("dataset_name"),
@@ -262,12 +275,10 @@ def ingest_taxi_trips_parquet(
         F.col("raw_payload"),
         F.current_timestamp().alias("quarantined_at"),
     )
-    bad_count = bad_df.count()
-    if bad_count > 0:
-        bad_df.writeTo("nessie.quarantine.records").append()
+    bad_count = merge_quarantine(spark, bad_df)
 
     valid_df = (
-        with_payload.filter(~invalid_cond)
+        staged.filter(~invalid_cond)
         .withColumn(
             "event_id",
             F.coalesce(
@@ -322,35 +333,47 @@ def ingest_taxi_trips_parquet(
     return valid_count, bad_count
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Ingest raw datasets into Iceberg Bronze layer.")
-    parser.add_argument("--raw-dir", default="/opt/stratum/data/raw")
+def add_input_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--raw-dir", default="data/raw")
     parser.add_argument("--trips-file", default="yellow_tripdata_2025-01.parquet")
     parser.add_argument("--weather-file", default="nyc_weather_2025_01.json")
     parser.add_argument("--limit-rows", type=int, default=50000)
-    parser.add_argument("--run-id", default=None)
-    args = parser.parse_args()
+    parser.add_argument("--source-system", default="nyc_tlc_yellow")
 
-    run_id = args.run_id or new_run_id("bronze")
-    spark = build_spark_session("stratum-bronze-ingestion")
-    ensure_bronze_tables(spark)
 
+def run_bronze(spark: SparkSession, args: argparse.Namespace, run_id: str) -> dict[str, int]:
     raw_dir = Path(args.raw_dir)
-    zones_count = ingest_taxi_zones(spark, str(raw_dir / "taxi_zone_lookup.csv"), run_id)
-    wx_count = ingest_weather_json(spark, str(raw_dir / args.weather_file), run_id)
-
+    zones_path = raw_dir / "taxi_zone_lookup.csv"
+    weather_path = raw_dir / args.weather_file
     trips_path = raw_dir / args.trips_file
-    valid_count, bad_count = (0, 0)
-    if trips_path.exists():
-        valid_count, bad_count = ingest_taxi_trips_parquet(
-            spark, str(trips_path), run_id, limit_rows=args.limit_rows
-        )
+    for path in (zones_path, weather_path, trips_path):
+        if not path.is_file():
+            raise FileNotFoundError(path)
+    if args.limit_rows < 0:
+        raise ValueError("--limit-rows must be zero (all rows) or positive")
 
-    logger.info(
-        f"Bronze ingestion complete: zones={zones_count}, weather={wx_count}, trips_valid={valid_count}, quarantine={bad_count}",
-        extra={"run_id": run_id, "layer": "bronze"},
+    ensure_bronze_tables(spark)
+    zones_count = ingest_taxi_zones(spark, str(zones_path.resolve()), run_id)
+    weather_source = "synthetic_weather" if args.source_system == "synthetic_taxi" else "open_meteo_nyc"
+    wx_count = ingest_weather_json(spark, str(weather_path), run_id, weather_source)
+    valid_count, bad_count = ingest_taxi_trips_parquet(
+        spark, str(trips_path.resolve()), run_id, source_system=args.source_system, limit_rows=args.limit_rows
     )
-    spark.stop()
+    counts = {"zones": zones_count, "weather": wx_count, "trips": valid_count, "quarantined": bad_count}
+    logger.info("Bronze ingestion finished: %s", counts, extra={"run_id": run_id, "layer": "bronze"})
+    return counts
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Ingest raw datasets into Iceberg Bronze layer.")
+    add_input_options(parser)
+    parser.add_argument("--run-id")
+    args = parser.parse_args()
+    spark = build_spark_session("stratum-bronze-ingestion")
+    try:
+        run_bronze(spark, args, args.run_id or new_run_id("bronze"))
+    finally:
+        spark.stop()
 
 
 if __name__ == "__main__":

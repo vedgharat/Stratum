@@ -2,17 +2,12 @@
 
 from __future__ import annotations
 
-import json
-import os
-import urllib.request
 from pyspark.sql import SparkSession
 
 
 def main() -> None:
-    spark = (
-        SparkSession.builder.appName("stratum-phase1-smoke")
-        .getOrCreate()
-    )
+    spark = SparkSession.builder.appName("stratum-phase1-smoke").getOrCreate()
+    spark.sparkContext.setLogLevel("WARN")
 
     spark.sql("CREATE NAMESPACE IF NOT EXISTS nessie.smoke")
     spark.sql(
@@ -35,14 +30,18 @@ def main() -> None:
             SELECT 'evt-002' AS event_id, 'spark-smoke' AS source, 19.75 AS amount, CURRENT_TIMESTAMP() AS created_at
         ) s
         ON t.event_id = s.event_id
-        WHEN MATCHED THEN UPDATE SET t.amount = s.amount
         WHEN NOT MATCHED THEN INSERT *
         """
     )
 
-    spark_count = spark.sql("SELECT COUNT(*) AS cnt FROM nessie.smoke.phase1_events").collect()[0]["cnt"]
-    print(f"Spark row count in nessie.smoke.phase1_events: {spark_count}")
-    assert spark_count >= 2, f"Expected >= 2 rows in Spark, got {spark_count}"
+    rows = spark.sql(
+        "SELECT event_id, source, amount FROM nessie.smoke.phase1_events "
+        "WHERE event_id IN ('evt-001', 'evt-002') ORDER BY event_id"
+    ).collect()
+    assert [tuple(row) for row in rows] == [
+        ("evt-001", "spark-smoke", 42.5), ("evt-002", "spark-smoke", 19.75),
+    ], rows
+    print("Spark returned both expected smoke rows.")
     spark.stop()
 
 

@@ -1,0 +1,49 @@
+name: Stratum verification
+on:
+  push:
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.0'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: python -m pip install -e '.[dev]'
+      - run: make lint test-unit
+      - run: npm ci --prefix frontend && npm run build --prefix frontend
+      - run: make env && docker compose --profile full config --quiet
+
+  lakehouse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      STRATUM_RUN_DOCKER_TESTS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e '.[dev]'
+      - run: make up-core && make smoke-core
+      - run: make demo-batch
+      - run: make demo-iceberg
+      - run: docker compose --profile core --profile streaming up -d kafka-init
+      - run: make test-integration
+      - run: docker compose --profile core --profile streaming stop kafka
+      - run: docker compose --profile core --profile application up --wait -d backend
+      - run: make test-e2e
+      - run: make test-fault STRATUM_RUN_FAULT_TESTS=1
+      - if: failure()
+        run: docker compose --profile full logs --no-color --tail=80
+      - if: always()
+        run: docker compose --profile full down -v

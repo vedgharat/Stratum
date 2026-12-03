@@ -9,6 +9,7 @@ from pyspark.sql import functions as F
 from pyspark.sql.window import Window
 
 from ingestion.logging_utils import get_logger, new_run_id
+from processing.bronze.quarantine import merge_quarantine
 from processing.spark_session import build_spark_session
 
 logger = get_logger(__name__)
@@ -134,7 +135,10 @@ def refresh_zones_and_scd2(spark: SparkSession) -> int:
         MERGE INTO nessie.silver.taxi_zones_clean t
         USING stg_silver_zones s
         ON t.location_id = s.location_id
-        WHEN MATCHED THEN UPDATE SET *
+        WHEN MATCHED AND NOT (
+            t.borough <=> s.borough AND t.zone <=> s.zone AND t.service_zone <=> s.service_zone
+            AND t.is_airport <=> s.is_airport
+        ) THEN UPDATE SET *
         WHEN NOT MATCHED THEN INSERT *
         """
     )
@@ -146,45 +150,44 @@ def refresh_zones_and_scd2(spark: SparkSession) -> int:
     )
     staged_scd.createOrReplaceTempView("stg_zones_scd")
 
-    # Expire changed current records
+    # Use one Iceberg commit to close the previous version and insert its replacement.
     spark.sql(
         """
         MERGE INTO nessie.silver.dim_taxi_zones_scd2 t
-        USING stg_zones_scd s
-        ON t.location_id = s.location_id AND t.is_current = true
+        USING (
+            SELECT s.*, s.location_id AS match_id
+            FROM stg_zones_scd s
+            UNION ALL
+            SELECT s.*, CAST(NULL AS INT) AS match_id
+            FROM stg_zones_scd s
+            JOIN nessie.silver.dim_taxi_zones_scd2 t ON s.location_id = t.location_id
+            WHERE t.is_current AND t.record_hash <> s.record_hash
+        ) s
+        ON t.location_id = s.match_id AND t.is_current
         WHEN MATCHED AND t.record_hash <> s.record_hash THEN
             UPDATE SET t.effective_to = CURRENT_TIMESTAMP(), t.is_current = false
-        """
-    )
-
-    # Insert new or changed active versions
-    spark.sql(
-        """
-        INSERT INTO nessie.silver.dim_taxi_zones_scd2
-        SELECT
-            sha2(concat_ws(':', cast(s.location_id AS STRING), s.record_hash, cast(current_timestamp() AS STRING)), 256) AS zone_sk,
-            s.location_id,
-            s.borough,
-            s.zone,
-            s.service_zone,
-            s.is_airport,
-            s.record_hash,
-            CURRENT_TIMESTAMP() AS effective_from,
-            CAST('9999-12-31 23:59:59' AS TIMESTAMP) AS effective_to,
-            true AS is_current
-        FROM stg_zones_scd s
-        LEFT JOIN nessie.silver.dim_taxi_zones_scd2 curr
-          ON s.location_id = curr.location_id AND curr.is_current = true
-        WHERE curr.location_id IS NULL
+        WHEN NOT MATCHED THEN INSERT (
+            zone_sk, location_id, borough, zone, service_zone, is_airport, record_hash,
+            effective_from, effective_to, is_current
+        ) VALUES (
+            sha2(concat_ws(':', cast(s.location_id AS STRING), s.record_hash, cast(current_timestamp() AS STRING)), 256),
+            s.location_id, s.borough, s.zone, s.service_zone, s.is_airport, s.record_hash,
+            CURRENT_TIMESTAMP(), TIMESTAMP '9999-12-31 23:59:59', true
+        )
         """
     )
     return zones_df.count()
 
 
 def refresh_weather(spark: SparkSession) -> int:
+    priority = Window.partitionBy("weather_hour").orderBy(
+        (F.col("source_system") == "open_meteo_nyc").desc(), F.col("ingested_at").desc(), "event_id",
+    )
     wx_df = (
         spark.table("nessie.bronze.weather_hourly_raw")
         .withColumn("weather_hour", F.date_trunc("hour", F.col("weather_ts")))
+        .withColumn("_source_priority", F.row_number().over(priority))
+        .filter(F.col("_source_priority") == 1)
         .withColumn("temperature_c", F.col("temperature_2m"))
         .withColumn("precipitation_mm", F.coalesce(F.col("precipitation"), F.lit(0.0)))
         .withColumn("rain_mm", F.coalesce(F.col("rain"), F.lit(0.0)))
@@ -208,7 +211,6 @@ def refresh_weather(spark: SparkSession) -> int:
             "weather_condition",
             "updated_at",
         )
-        .dropDuplicates(["weather_hour"])
     )
     wx_df.createOrReplaceTempView("stg_silver_weather")
     spark.sql(
@@ -216,7 +218,11 @@ def refresh_weather(spark: SparkSession) -> int:
         MERGE INTO nessie.silver.weather_hourly_clean t
         USING stg_silver_weather s
         ON t.weather_hour = s.weather_hour
-        WHEN MATCHED THEN UPDATE SET *
+        WHEN MATCHED AND NOT (
+            t.temperature_c <=> s.temperature_c AND t.precipitation_mm <=> s.precipitation_mm
+            AND t.rain_mm <=> s.rain_mm AND t.snowfall_cm <=> s.snowfall_cm
+            AND t.wind_speed_kmh <=> s.wind_speed_kmh AND t.weather_condition <=> s.weather_condition
+        ) THEN UPDATE SET *
         WHEN NOT MATCHED THEN INSERT *
         """
     )
@@ -229,14 +235,18 @@ def transform_trips_incremental(
     full_refresh: bool = False,
 ) -> tuple[int, int]:
     """Incrementally clean, enrich (broadcast joins), deduplicate, and MERGE trips into Silver."""
-    bronze_df = spark.table("nessie.bronze.taxi_trips_raw")
+    bronze_df = spark.table("nessie.bronze.taxi_trips_raw").withColumn(
+        "_quarantine_id", F.sha2(F.concat_ws(":", F.lit("silver"), F.col("event_id")), 256)
+    )
 
     if not full_refresh:
-        last_wm_row = spark.sql(
-            "SELECT MAX(ingested_at) AS max_ts FROM nessie.silver.taxi_trips_clean"
-        ).collect()[0]["max_ts"]
-        if last_wm_row is not None:
-            bronze_df = bronze_df.filter(F.col("ingested_at") > F.lit(last_wm_row))
+        processed = spark.table("nessie.silver.taxi_trips_clean").select("event_id")
+        rejected = spark.table("nessie.quarantine.records").select(
+            F.col("quarantine_id").alias("_quarantine_id")
+        )
+        bronze_df = bronze_df.join(processed, "event_id", "left_anti").join(
+            rejected, "_quarantine_id", "left_anti"
+        )
 
     # Deduplicate by event_id keeping latest ingestion
     dedup_win = Window.partitionBy("event_id").orderBy(F.col("ingested_at").desc())
@@ -250,17 +260,32 @@ def transform_trips_incremental(
         logger.info("No new Bronze trips to process into Silver.", extra={"run_id": run_id, "layer": "silver"})
         return 0, 0
 
+    # TLC Parquet stores New York wall-clock time. Synthetic events carry UTC.
+    is_tlc = F.col("source_system") == "nyc_tlc_yellow"
+    deduped = deduped.withColumns({
+        "pickup_ts": F.when(is_tlc, F.to_utc_timestamp("tpep_pickup_datetime", "America/New_York"))
+        .otherwise(F.col("tpep_pickup_datetime")),
+        "dropoff_ts": F.when(is_tlc, F.to_utc_timestamp("tpep_dropoff_datetime", "America/New_York"))
+        .otherwise(F.col("tpep_dropoff_datetime")),
+    })
     # Quarantine invalid numeric/domain records
+    duration = (F.unix_micros("dropoff_ts") - F.unix_micros("pickup_ts")) / 60_000_000.0
     invalid_domain = (
-        (F.col("tpep_dropoff_datetime") <= F.col("tpep_pickup_datetime"))
+        (duration <= 0.2)
+        | (duration > 360.0)
+        | F.col("trip_distance").isNull()
+        | F.isnan("trip_distance")
         | (F.col("trip_distance") <= 0.0)
         | (F.col("trip_distance") > 250.0)
+        | F.col("fare_amount").isNull()
+        | F.isnan("fare_amount")
         | (F.col("fare_amount") < 0.0)
+        | (F.col("fare_amount") > 2500.0)
         | (F.col("total_amount") <= 0.0)
     )
 
     quarantine_df = deduped.filter(invalid_domain).select(
-        F.sha2(F.concat_ws(":", F.lit(run_id), F.col("event_id")), 256).alias("quarantine_id"),
+        F.col("_quarantine_id").alias("quarantine_id"),
         F.lit(run_id).alias("run_id"),
         F.col("source_system"),
         F.lit("silver_taxi_trips_clean").alias("dataset_name"),
@@ -269,21 +294,16 @@ def transform_trips_incremental(
         F.col("raw_payload"),
         F.current_timestamp().alias("quarantined_at"),
     )
-    q_count = quarantine_df.count()
-    if q_count > 0:
-        quarantine_df.writeTo("nessie.quarantine.records").append()
+    q_count = merge_quarantine(spark, quarantine_df)
 
     clean_base = (
         deduped.filter(~invalid_domain)
-        .withColumn("pickup_ts", F.col("tpep_pickup_datetime"))
-        .withColumn("dropoff_ts", F.col("tpep_dropoff_datetime"))
-        .withColumn("pickup_hour", F.date_trunc("hour", F.col("tpep_pickup_datetime")))
+        .withColumn("pickup_hour", F.date_trunc("hour", F.col("pickup_ts")))
         .withColumn("trip_date", F.to_date(F.col("tpep_pickup_datetime")))
         .withColumn(
             "trip_duration_minutes",
-            F.round((F.unix_timestamp("dropoff_ts") - F.unix_timestamp("pickup_ts")) / 60.0, 2),
+            F.round(duration, 2),
         )
-        .filter((F.col("trip_duration_minutes") > 0.2) & (F.col("trip_duration_minutes") <= 360.0))
         .withColumn("passenger_count", F.coalesce(F.col("passenger_count"), F.lit(1)))
         .withColumn("trip_distance_miles", F.round(F.col("trip_distance"), 2))
         .withColumn(
@@ -402,25 +422,27 @@ def transform_trips_incremental(
     return valid_count, q_count
 
 
+def run_silver(spark: SparkSession, run_id: str, full_refresh: bool = False) -> dict[str, int]:
+    ensure_silver_tables(spark)
+    zones = refresh_zones_and_scd2(spark)
+    weather = refresh_weather(spark)
+    trips, quarantined = transform_trips_incremental(spark, run_id, full_refresh)
+    counts = {"zones": zones, "weather": weather, "trips": trips, "quarantined": quarantined}
+    logger.info("Silver transformation finished: %s", counts, extra={"run_id": run_id, "layer": "silver"})
+    return counts
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run Silver layer transformations.")
     parser.add_argument("--full-refresh", action="store_true")
     parser.add_argument("--run-id", default=None)
     args = parser.parse_args()
 
-    run_id = args.run_id or new_run_id("silver")
     spark = build_spark_session("stratum-silver-transform")
-    ensure_silver_tables(spark)
-
-    z_count = refresh_zones_and_scd2(spark)
-    w_count = refresh_weather(spark)
-    valid_count, q_count = transform_trips_incremental(spark, run_id=run_id, full_refresh=args.full_refresh)
-
-    logger.info(
-        f"Silver transform complete: zones={z_count}, weather={w_count}, trips_merged={valid_count}, quarantined={q_count}",
-        extra={"run_id": run_id, "layer": "silver"},
-    )
-    spark.stop()
+    try:
+        run_silver(spark, args.run_id or new_run_id("silver"), args.full_refresh)
+    finally:
+        spark.stop()
 
 
 if __name__ == "__main__":

@@ -104,6 +104,9 @@ class QualityStore:
                     run_id, dataset, executed_at, total_rules, passed_rules, failed_rules, blocked, score_pct
                 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (run_id) DO UPDATE SET
+                    dataset = EXCLUDED.dataset,
+                    executed_at = EXCLUDED.executed_at,
+                    total_rules = EXCLUDED.total_rules,
                     passed_rules = EXCLUDED.passed_rules,
                     failed_rules = EXCLUDED.failed_rules,
                     blocked = EXCLUDED.blocked,
@@ -120,6 +123,7 @@ class QualityStore:
                     report.score_pct,
                 ),
             )
+            cur.execute("DELETE FROM quality_rule_results WHERE run_id = %s", (report.run_id,))
             for item in report.results:
                 cur.execute(
                     """
@@ -146,27 +150,24 @@ class QualityStore:
 
 
 def evaluate_gx_dataframe(df: Any, required_columns: List[str], non_null_columns: List[str]) -> Dict[str, Any]:
-    """Run Great Expectations Core expectations against an in-memory DataFrame when GX is available."""
-    try:
-        import great_expectations as gx
+    """Run real GX Core expectations against an in-memory DataFrame."""
+    import great_expectations as gx
 
-        context = gx.get_context(mode="ephemeral")
-        ds = context.data_sources.add_pandas("stratum_pandas")
-        asset = ds.add_dataframe_asset("batch")
-        batch_def = asset.add_batch_definition_whole_dataframe("whole")
-        batch = batch_def.get_batch(batch_parameters={"dataframe": df})
-        suite = gx.ExpectationSuite(name="stratum_inline_suite")
-        for col in required_columns:
-            suite.add_expectation(gx.expectations.ExpectColumnToExist(column=col))
-        for col in non_null_columns:
-            suite.add_expectation(gx.expectations.ExpectColumnValuesToNotBeNull(column=col))
-        res = batch.validate(suite)
-        return {"engine": "great_expectations", "success": bool(res.success), "statistics": res.statistics}
-    except ImportError:
-        missing = [c for c in required_columns if c not in df.columns]
-        nulls = {c: int(df[c].isna().sum()) for c in non_null_columns if c in df.columns}
-        ok = (not missing) and all(v == 0 for v in nulls.values())
-        return {"engine": "pandas_fallback", "success": ok, "missing": missing, "nulls": nulls}
+    context = gx.get_context(mode="ephemeral")
+    source = context.data_sources.add_pandas("stratum_pandas")
+    asset = source.add_dataframe_asset("batch")
+    definition = asset.add_batch_definition_whole_dataframe("whole")
+    batch = definition.get_batch(batch_parameters={"dataframe": df})
+    expectations = [
+        *(gx.expectations.ExpectColumnToExist(column=column) for column in required_columns),
+        *(gx.expectations.ExpectColumnValuesToNotBeNull(column=column) for column in non_null_columns),
+    ]
+    outcomes = [bool(batch.validate(expectation).success) for expectation in expectations]
+    return {
+        "engine": "great_expectations",
+        "success": all(outcomes),
+        "statistics": {"evaluated": len(outcomes), "passed": sum(outcomes), "failed": outcomes.count(False)},
+    }
 
 
 class DataQualityValidator:
@@ -393,7 +394,7 @@ class DataQualityValidator:
         enforce_gate: bool = True,
     ) -> QualitySuiteReport:
         rid = run_id or f"dq-{uuid.uuid4().hex[:12]}"
-        selected = rules or default_lakehouse_rules()
+        selected = default_lakehouse_rules() if rules is None else rules
         if dataset_filter:
             selected = [r for r in selected if r.dataset == dataset_filter]
 

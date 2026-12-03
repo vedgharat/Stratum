@@ -8,6 +8,7 @@ Stratum is a production-grade, 100% open-source, locally self-hostable Distribut
 - **ADR-002:** `ghcr.io/coollabsio/minio` multi-arch MinIO Community S3 storage (because upstream `minio/minio` Docker Hub images were removed/archived; S3 config abstracted for drop-in RustFS swap).
 - **ADR-003:** Apache Spark 3.5.5 Standalone (pre-baked Iceberg/Nessie/Hadoop-AWS/Kafka JARs) + Apache Trino 468 sharing S3 + Nessie zero-copy tables.
 - **ADR-004:** Apache Kafka 3.9.0 KRaft mode + Spark Structured Streaming checkpointing + idempotent `MERGE INTO` writes (at-least-once delivery with idempotent effectively-once Iceberg state).
+- **ADR-006:** Python 3.11 and Java 17 for Spark, ARM64 Iceberg row-reader default, and Valkey for the Superset cache.
 - **ADR-005:** Composable Docker Compose profiles (`core`, `streaming`, `orchestration`, `governance`, `monitoring`, `application`, `bi`, `full`) + PostgreSQL platform metadata/lineage store with OpenMetadata sync adapter.
 
 ## Repository Conventions
@@ -29,13 +30,15 @@ make up-app               # Start core + application (FastAPI + React UI)
 ## Phase Progress Tracker
 - [x] Environment audit & multi-arch image manifest verification
 - [x] Directory layout, ADRs (`ADR-001`..`ADR-005`), Architecture overview
-- [ ] Phase 1: Core Docker Compose stack & Spark/Iceberg/Nessie/MinIO/Trino smoke test
-- [ ] Phase 2: Batch Ingestion Framework & Bronze/Silver/Gold Medallion pipelines
-- [ ] Phase 3: Advanced Iceberg (Time travel, Evolution, MERGE, OCC, Maintenance, Nessie branching)
-- [ ] Phase 4: Kafka KRaft + Spark Structured Streaming
-- [ ] Phase 5: Airflow DAGs & dbt-trino models
-- [ ] Phase 6: Great Expectations Quality Gates & OpenMetadata Governance + RBAC
-- [ ] Phase 7: FastAPI Backend & React/TypeScript Management Console
-- [ ] Phase 8: Prometheus, Grafana & Apache Superset BI
+- [x] Phase 1: Core Docker Compose and the real Spark/Iceberg/Nessie/MinIO/Trino smoke test on ARM64
+- [x] Phase 2: Batch connectors and the Bronze/Silver/Gold pipeline, including clean install, replay, and Trino reconciliation
+- [ ] Phase 3: Advanced Iceberg. Time travel, schema and partition evolution, concurrent appends, compaction, and Nessie promotion are verified. Reference-aware cleanup remains separate.
+- [x] Phase 4: Kafka KRaft and Spark Structured Streaming with checkpoint restart, replay, and late-event verification
+- [x] Phase 5: LocalExecutor DAG execution, Great Expectations task, and dbt-trino incremental models
+- [ ] Phase 6: SQL and Great Expectations quality gates, OpenMetadata schemas and lineage, and local API roles are verified. OpenMetadata quality-history export remains.
+- [x] Phase 7: FastAPI and the React/TypeScript console through live browser and API acceptance checks
+- [x] Phase 8: Live Prometheus scrapes, provisioned Grafana dashboard, and Superset charts against Gold
 - [ ] Phase 9: Fault-Injection Suite & Reproducible Benchmarks
 - [ ] Phase 10: Final Documentation, Kubernetes Manifests, & Full Acceptance Verification
+
+See [verification results](docs/verification.md) for evidence and [acceptance roadmap](docs/roadmap.md) for the remaining requirements.
