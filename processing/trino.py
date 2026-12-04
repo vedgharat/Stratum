@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from ingestion.config import get_settings
+from ingestion.config import get_settings, secret_from_env
 
 
 class TrinoError(RuntimeError):
@@ -22,6 +22,14 @@ class TrinoClient:
         self.base_url = (base_url or os.getenv("TRINO_URL") or f"http://{config.host}:{config.port}").rstrip("/")
         self.user = user
         self.timeout = timeout
+        self.ca_cert = os.getenv("TRINO_CA_CERT")
+        username = os.getenv("TRINO_AUTH_USERNAME", "")
+        password = secret_from_env("TRINO_AUTH_PASSWORD")
+        if bool(username) != bool(password):
+            raise TrinoError("Configure both the Trino authentication username and password.")
+        if (username or self.ca_cert) and urlsplit(self.base_url).scheme != "https":
+            raise TrinoError("Configure an HTTPS Trino URL when using TLS or authentication.")
+        self.auth = (username, password) if username else None
 
     @property
     def headers(self) -> dict[str, str]:
@@ -29,7 +37,10 @@ class TrinoClient:
 
     def _request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
         try:
-            response = requests.request(method, url, headers=self.headers, allow_redirects=False, **kwargs)
+            response = requests.request(
+                method, url, headers=self.headers, auth=self.auth, verify=self.ca_cert,
+                allow_redirects=False, **kwargs,
+            )
             response.raise_for_status()
             return response
         except requests.RequestException as exc:

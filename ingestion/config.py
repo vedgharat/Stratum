@@ -4,7 +4,16 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import quote
+
+
+def secret_from_env(name: str) -> str:
+    """Read a mounted single-line secret or the existing environment setting."""
+    path = os.getenv(f"{name}_FILE")
+    if path:
+        return Path(path).read_text(encoding="utf-8").rstrip("\r\n")
+    return os.getenv(name, "")
 
 
 @dataclass(frozen=True)
@@ -101,7 +110,7 @@ def get_settings() -> PlatformSettings:
             host=os.getenv("POSTGRES_HOST", "postgres"),
             port=int(os.getenv("POSTGRES_PORT", "5432")),
             user=os.getenv("POSTGRES_USER", "stratum"),
-            password=os.getenv("POSTGRES_PASSWORD", ""),
+            password=secret_from_env("POSTGRES_PASSWORD"),
             database=os.getenv("POSTGRES_DB", "stratum_platform"),
         ),
         spark=SparkSettings(

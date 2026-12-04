@@ -39,6 +39,6 @@ make up-app               # Start core + application (FastAPI + React UI)
 - [x] Phase 7: FastAPI and the React/TypeScript console through live browser and API acceptance checks
 - [x] Phase 8: Live Prometheus scrapes, provisioned Grafana dashboard, and Superset charts against Gold
 - [ ] Phase 9: Worker and object-storage restarts, the 100,000-row worker comparison, and the one-million-row replay are verified. Larger scales and broader failure injection remain.
-- [ ] Phase 10: Clean ARM64 setup, documentation, CI configuration, and separate profile verification are ready. Simultaneous full-stack and native AMD64 runtime checks remain.
+- [ ] Phase 10: Clean ARM64 setup, separate profiles, and the native AMD64 CI baseline are verified. Verify simultaneous full-stack operation and the shared TLS deployment.
 
 See [verification results](docs/verification.md) for evidence and [acceptance roadmap](docs/roadmap.md) for the remaining requirements.

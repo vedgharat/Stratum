@@ -74,6 +74,8 @@ def run_batch_and_stream(trino: TrinoClient, config: dict[str, str]) -> dict:
     started = time.monotonic()
 
     with requests.Session() as session, tempfile.TemporaryDirectory(prefix="release-", dir=raw) as fixture:
+        # Airflow runs as a different user and reads this fixture through the read-only project mount.
+        Path(fixture).chmod(0o755)
         subprocess.run(
             [sys.executable, "-m", "scripts.fetch_sample_data", "--synthetic", "--rows", str(BATCH_ROWS),
              "--raw-dir", fixture],

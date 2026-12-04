@@ -9,7 +9,7 @@ SYNTHETIC_ROWS ?= 1000
 SYNTHETIC_ARGS := --trips-file synthetic_yellow_tripdata_2025-01.parquet --weather-file synthetic_nyc_weather_2025_01.json --source-system synthetic_taxi
 SPARK_SUBMIT := $(COMPOSE) --profile core exec -T spark-master /opt/spark/bin/spark-submit
 
-.PHONY: help env build-spark up-core up-streaming up-orchestration up-app up-monitoring up-governance up-bi up-full down logs ps smoke-core batch fetch-data demo-batch demo-iceberg demo-stream test-unit test-integration test-e2e test-fault test-full lint clean
+.PHONY: help env build-spark up-core up-streaming up-orchestration up-app up-monitoring up-governance up-bi up-full down logs ps smoke-core batch fetch-data demo-batch demo-iceberg demo-stream test-unit test-integration test-e2e test-fault test-recovery test-full lint clean
 
 help:
 	@echo "Stratum Distributed Lakehouse Platform"
@@ -38,6 +38,7 @@ help:
 	@echo "  make test-unit        Run unit test suite"
 	@echo "  make test-integration Run integration tests"
 	@echo "  make test-e2e         Run end-to-end acceptance tests"
+	@echo "  make test-recovery    Test active-write recovery and a fresh-volume restore"
 	@echo "  make test-full        Verify integrations on a fresh full Compose project"
 
 env:
@@ -111,6 +112,9 @@ test-e2e:
 
 test-fault:
 	$(PYTHON) -m pytest tests/fault_injection -v
+
+test-recovery:
+	STRATUM_RUN_RECOVERY_TESTS=1 $(PYTHON) -m pytest tests/fault_injection/test_recovery.py -v -rP
 
 test-full:
 	$(PYTHON) -m scripts.verify_full_stack

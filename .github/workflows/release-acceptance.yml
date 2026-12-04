@@ -6,7 +6,7 @@ on:
         description: Release checks to run
         type: choice
         default: all
-        options: [all, full, scale]
+        options: [all, full, scale, recovery, shared]
       benchmark_rows:
         description: Synthetic trips for the scale check
         type: number
@@ -29,19 +29,47 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install -e '.[dev]'
       - run: make up-full
-      - run: make test-full
+      - run: python -m scripts.measure_compose --output benchmarks/results/full-usage.jsonl -- make test-full
         env:
           # Vendor bootstrap account on this fresh, loopback-only fixture.
           OPENMETADATA_VERIFY_EMAIL: admin@open-metadata.org
           OPENMETADATA_VERIFY_PASSWORD: admin
+      - name: Verify the Airflow Gold gate preserves the published release
+        run: python -m pytest -v 'tests/end_to_end/test_lakehouse.py::test_blocked_gold_preserves_published_release[airflow]'
+        env:
+          STRATUM_RUN_DOCKER_TESTS: '1'
       - uses: actions/upload-artifact@v4
         with:
           name: full-stack-report
-          path: benchmarks/results/full-stack.json
+          path: |
+            benchmarks/results/full-stack.json
+            benchmarks/results/full-usage.jsonl
       - if: failure()
         run: docker compose --profile full ps -a && docker compose --profile full logs --no-color --tail=60
       - if: always()
         run: docker compose --profile full down -v
+
+  recovery:
+    if: inputs.suite == 'all' || inputs.suite == 'recovery'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e '.[dev]'
+      - run: make build-spark
+      - run: make test-recovery
+
+  shared:
+    if: inputs.suite == 'all' || inputs.suite == 'shared'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: command -v htpasswd || (sudo apt-get update && sudo apt-get install -y apache2-utils)
+      - run: python3 scripts/verify_shared_deployment.py
 
   scale:
     if: inputs.suite == 'all' || inputs.suite == 'scale'
@@ -70,11 +98,13 @@ jobs:
           sed 's/^-Xmx.*/-Xmx3584M/' infrastructure/trino/jvm.config > "$RUNNER_TEMP/stratum-trino-jvm.config"
           printf 'TRINO_JVM_CONFIG=%s\n' "$RUNNER_TEMP/stratum-trino-jvm.config" >> "$GITHUB_ENV"
       - run: make up-core
-      - run: python -m benchmarks.run --rows "$BENCHMARK_ROWS"
+      - run: python -m scripts.measure_compose --output benchmarks/results/scale-usage.jsonl -- python -m benchmarks.run --rows "$BENCHMARK_ROWS"
       - uses: actions/upload-artifact@v4
         with:
           name: scale-report
-          path: benchmarks/results/*/results.json
+          path: |
+            benchmarks/results/*/results.json
+            benchmarks/results/scale-usage.jsonl
       - if: failure()
         run: |
           find benchmarks/results -name '*.log' -exec tail -n 40 {} + 2>/dev/null || true

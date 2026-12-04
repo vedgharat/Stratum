@@ -1,0 +1,35 @@
+{
+  "impersonation": [
+    {"original_user": "stratum_console", "new_user": "stratum_read|data_analyst|viewer", "allow": true}
+  ],
+  "catalogs": [
+    {"user": "data_engineer", "catalog": "nessie", "allow": "all"},
+    {"user": "stratum_read|data_analyst|viewer", "catalog": "nessie", "allow": "read-only"},
+    {"catalog": "system", "allow": "none"}
+  ],
+  "schemas": [
+    {"user": "data_engineer", "catalog": "nessie", "owner": true}
+  ],
+  "tables": [
+    {
+      "user": "data_engineer",
+      "catalog": "nessie",
+      "privileges": ["SELECT", "INSERT", "DELETE", "UPDATE", "OWNERSHIP", "GRANT_SELECT"]
+    },
+    {"user": "stratum_read", "catalog": "nessie", "privileges": ["SELECT"]},
+    {
+      "user": "data_analyst",
+      "catalog": "nessie",
+      "schema": "bronze|silver|gold|smoke",
+      "privileges": ["SELECT"]
+    },
+    {"user": "viewer", "catalog": "nessie", "schema": "gold", "privileges": ["SELECT"]}
+  ],
+  "queries": [
+    {"user": "data_engineer|stratum_read|data_analyst|viewer", "allow": ["execute"]}
+  ],
+  "system_information": [],
+  "system_session_properties": [],
+  "catalog_session_properties": [],
+  "procedures": []
+}

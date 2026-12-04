@@ -10,8 +10,8 @@ from urllib.parse import quote
 
 import requests
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
 from prometheus_client.parser import text_string_to_metric_families
+from pydantic import BaseModel, Field
 
 from backend.auth import Role, User, current_user, require_roles
 from backend.catalog import client_for, live_datasets
@@ -198,7 +198,8 @@ class Infrastructure(BaseModel):
 def _probe(item: tuple[str, str]) -> Service:
     name, url = item
     try:
-        result = requests.get(url, timeout=2, allow_redirects=False, stream=True)
+        ca_cert = os.getenv("TRINO_CA_CERT") if name == "Trino" else None
+        result = requests.get(url, timeout=2, allow_redirects=False, stream=True, verify=ca_cert)
         with result:
             return Service(name=name, status="healthy" if result.ok else "unavailable")
     except requests.RequestException:

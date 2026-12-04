@@ -8,13 +8,15 @@ import os
 import secrets
 from enum import Enum
 from typing import Annotated
+from uuid import uuid4
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field, SecretStr
 from psycopg2.errors import UniqueViolation
+from pydantic import BaseModel, Field, SecretStr
 
 from backend.database import audit, transaction
+from ingestion.config import secret_from_env
 
 security = HTTPBearer(auto_error=False)
 
@@ -71,12 +73,12 @@ def token_hash(token: str) -> str:
 
 def seed_admin() -> None:
     name = os.getenv("STRATUM_ADMIN_USERNAME", "admin")
-    password = os.getenv("STRATUM_ADMIN_PASSWORD", "")
     with transaction() as cursor:
         cursor.execute("SELECT 1 FROM platform_users WHERE role = 'admin' LIMIT 1")
         if cursor.fetchone() is None:
+            password = secret_from_env("STRATUM_ADMIN_PASSWORD")
             if len(password) < 12:
-                raise RuntimeError("Set STRATUM_ADMIN_PASSWORD to at least 12 characters and restart.")
+                raise RuntimeError("Set the bootstrap admin password to at least 12 characters and restart.")
             user = NewUser(username=name, password=password, role=Role.ADMIN)
             cursor.execute(
                 "INSERT INTO platform_users (username, password_hash, role) VALUES (%s, %s, %s) "
@@ -87,7 +89,10 @@ def seed_admin() -> None:
 
 def login(data: Login, request: Request) -> Session:
     with transaction() as cursor:
-        cursor.execute("SELECT username, role, password_hash FROM platform_users WHERE username = %s", (data.username,))
+        cursor.execute(
+            "SELECT username, role, password_hash FROM platform_users WHERE username = %s FOR SHARE",
+            (data.username,),
+        )
         row = cursor.fetchone()
         if not check_password(data.password.get_secret_value(), row["password_hash"] if row else DUMMY_HASH) or not row:
             raise HTTPException(401, "Invalid username or password.")
@@ -99,6 +104,27 @@ def login(data: Login, request: Request) -> Session:
         )
         audit(cursor, data.username, "login", data.username, request.state.correlation_id)
     return Session(user=User.model_validate(row), token=token)
+
+
+def rotate_admin_password(username: str, password: str) -> None:
+    if not 12 <= len(password) <= 256:
+        raise ValueError("The new password must have 12 to 256 characters.")
+    with transaction() as cursor:
+        cursor.execute(
+            "SELECT password_hash FROM platform_users WHERE username = %s AND role = 'admin' FOR UPDATE",
+            (username,),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            raise ValueError("The administrator does not exist.")
+        if check_password(password, row["password_hash"]):
+            raise ValueError("Choose a different password.")
+        cursor.execute(
+            "UPDATE platform_users SET password_hash = %s WHERE username = %s",
+            (hash_password(password), username),
+        )
+        cursor.execute("DELETE FROM platform_sessions WHERE username = %s", (username,))
+        audit(cursor, username, "rotate_admin_password", username, uuid4().hex)
 
 
 def current_user(
