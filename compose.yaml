@@ -498,6 +498,7 @@ services:
     <<: *airflow
     # Let Gunicorn manage its workers directly and let Compose check HTTP health.
     # The Airflow supervisor can terminate a serving master on a worker-count timeout.
+    entrypoint: ["/usr/bin/dumb-init", "--"]
     command:
       - gunicorn
       - --bind
