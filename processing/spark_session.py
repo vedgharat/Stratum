@@ -63,6 +63,8 @@ def build_spark_session(
         "spark.sql.iceberg.vectorization.enabled": os.getenv("ICEBERG_VECTORIZATION_ENABLED")
         or str(platform.machine() not in {"aarch64", "arm64"}).lower(),
     }
+    if write_partition_size := os.getenv("ICEBERG_ADVISORY_PARTITION_SIZE_BYTES"):
+        configs["spark.sql.iceberg.advisory-partition-size"] = write_partition_size
     if extra_configs:
         configs.update(extra_configs)
 

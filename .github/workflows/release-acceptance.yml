@@ -109,7 +109,8 @@ jobs:
         if: inputs.benchmark_rows > 2000000
         run: |
           printf '%s\n' SPARK_EXECUTOR_MEMORY=4g SPARK_WORKER_MEMORY=4g \
-            SPARK_WORKER_CONTAINER_MEMORY=6144M SPARK_SHUFFLE_PARTITIONS=128 >> "$GITHUB_ENV"
+            SPARK_WORKER_CONTAINER_MEMORY=6144M SPARK_SHUFFLE_PARTITIONS=128 \
+            ICEBERG_ADVISORY_PARTITION_SIZE_BYTES=67108864 >> "$GITHUB_ENV"
       - run: make up-core
       - name: Run and measure the batch benchmark
         run: |
