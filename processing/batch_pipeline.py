@@ -16,7 +16,8 @@ from ingestion.connectors.base import IngestionMetrics
 from ingestion.connectors.checkpoint import StateStore
 from ingestion.logging_utils import get_logger, new_run_id
 from processing.bronze.ingest_bronze import add_input_options, run_bronze
-from processing.gold.build_gold import run_gold
+from processing.gold.publication import publish_gold
+from processing.maintenance.iceberg_ops import nessie_get_reference
 from processing.silver.transform_silver import run_silver
 from processing.spark_session import build_spark_session
 from processing.trino import TrinoClient
@@ -58,14 +59,20 @@ def run_batch(
             if args.stage in ("all", "silver"):
                 results["silver"] = run_silver(spark, run_id, args.full_refresh)
             if args.stage in ("all", "quality", "gold"):
-                validator = DataQualityValidator(TrinoClient("data_engineer").run, QualityStore(dsn))
+                store = QualityStore(dsn)
+                validator = DataQualityValidator(TrinoClient("data_engineer").run, store)
                 rules = load_rules(os.getenv("QUALITY_RULES_FILE"))
+                target = None if args.stage == "quality" else nessie_get_reference(
+                    ref, spark.conf.get("spark.sql.catalog.nessie.uri"),
+                )
+                if target is not None and target["type"] != "BRANCH":
+                    raise ValueError(f"Gold publication requires a Nessie branch, got {ref!r}.")
                 validator.run_suite(rules=rules, dataset_filter=SILVER_TRIPS, run_id=f"{run_id}-silver")
-                if args.stage != "quality":
-                    results["gold"] = run_gold(spark, run_id)
-                    gold_rules = [rule for rule in rules if rule.dataset.startswith("nessie.gold.")]
-                    if gold_rules:
-                        validator.run_suite(rules=gold_rules, run_id=f"{run_id}-gold")
+                if target is not None:
+                    results["gold"] = publish_gold(
+                        spark, run_id, target_ref=ref, expected_hash=target["hash"],
+                        rules=rules, store=store,
+                    )
             metrics.status = "success"
         except Exception as exc:
             metrics.status = "failed"
@@ -77,14 +84,14 @@ def run_batch(
     return results
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     add_input_options(parser)
     parser.add_argument("--run-id")
     parser.add_argument("--stage", choices=("all", "bronze", "silver", "quality", "gold"), default="all")
     parser.add_argument("--full-refresh", action="store_true")
     parser.add_argument("--skip-bronze", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     settings = get_settings()
     run_id = args.run_id or new_run_id("batch")
     spark = build_spark_session("stratum-taxi-batch")

@@ -57,6 +57,50 @@ def test_merge_uses_validated_commit_without_resolving_source_again(monkeypatch:
     )
 
 
+def test_create_branch_can_require_an_unclaimed_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    source = {"type": "BRANCH", "name": "main", "hash": "original"}
+    get = Mock(return_value=Mock(**{"json.return_value": {"reference": source}}))
+    response = Mock(status_code=409)
+    response.raise_for_status.side_effect = iceberg_ops.requests.HTTPError("branch exists")
+    monkeypatch.setattr(iceberg_ops.requests, "get", get)
+    monkeypatch.setattr(iceberg_ops.requests, "post", Mock(return_value=response))
+
+    with pytest.raises(iceberg_ops.requests.HTTPError, match="branch exists"):
+        iceberg_ops.nessie_create_branch("publication", nessie_uri=NESSIE_URI, exist_ok=False)
+
+    get.assert_called_once_with(f"{NESSIE_URI}/trees/main", timeout=15)
+
+
+def test_assign_branch_sends_exact_target_and_source_hashes(monkeypatch: pytest.MonkeyPatch) -> None:
+    target = {"type": "BRANCH", "name": "reporting/release", "hash": "validated"}
+    put = Mock(return_value=Mock(**{"json.return_value": {"reference": target}}))
+    monkeypatch.setattr(iceberg_ops.requests, "put", put)
+
+    assert iceberg_ops.nessie_assign_branch(
+        "reporting/release", "stage", NESSIE_URI, expected_hash="base", source_hash="validated"
+    ) == target
+
+    put.assert_called_once_with(
+        f"{NESSIE_URI}/trees/reporting%2Frelease@base",
+        params={"type": "BRANCH"},
+        json={"type": "BRANCH", "name": "stage", "hash": "validated"},
+        timeout=15,
+    )
+    put.return_value.raise_for_status.assert_called_once_with()
+
+
+def test_delete_branch_uses_its_expected_hash(monkeypatch: pytest.MonkeyPatch) -> None:
+    delete = Mock()
+    monkeypatch.setattr(iceberg_ops.requests, "delete", delete)
+
+    iceberg_ops.nessie_delete_branch("stage", NESSIE_URI, expected_hash="candidate")
+
+    delete.assert_called_once_with(
+        f"{NESSIE_URI}/trees/stage@candidate", params={"type": "BRANCH"}, timeout=15,
+    )
+    delete.return_value.raise_for_status.assert_called_once_with()
+
+
 def test_nessie_snapshot_expiration_is_skipped() -> None:
     spark = Mock()
 

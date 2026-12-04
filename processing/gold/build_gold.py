@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import argparse
-
-from pyspark.sql import SparkSession
+from typing import TYPE_CHECKING
 
 from ingestion.logging_utils import get_logger, new_run_id
-from processing.spark_session import build_spark_session
+
+if TYPE_CHECKING:
+    from pyspark.sql import SparkSession
 
 logger = get_logger(__name__)
 
@@ -335,7 +336,7 @@ def build_gold_models(spark: SparkSession, run_id: str) -> dict[str, int]:
     return counts
 
 
-def run_gold(spark: SparkSession, run_id: str) -> dict[str, int]:
+def build_gold(spark: SparkSession, run_id: str) -> dict[str, int]:
     ensure_gold_tables(spark)
     counts = build_gold_models(spark, run_id)
     logger.info("Gold build finished: %s", counts, extra={"run_id": run_id, "layer": "gold"})
@@ -343,15 +344,12 @@ def run_gold(spark: SparkSession, run_id: str) -> dict[str, int]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build Gold layer star schema and aggregations.")
-    parser.add_argument("--run-id", default=None)
-    args = parser.parse_args()
+    from processing.batch_pipeline import main as run_batch_cli
 
-    spark = build_spark_session("stratum-gold-models")
-    try:
-        run_gold(spark, args.run_id or new_run_id("gold"))
-    finally:
-        spark.stop()
+    parser = argparse.ArgumentParser(description="Build, validate, and publish the Gold layer.")
+    parser.add_argument("--run-id")
+    args = parser.parse_args()
+    run_batch_cli(["--stage", "gold", "--run-id", args.run_id or new_run_id("gold")])
 
 
 if __name__ == "__main__":

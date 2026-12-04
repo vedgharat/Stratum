@@ -6,12 +6,16 @@ import os
 import subprocess
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import pytest
 import requests
 
+from processing.maintenance.iceberg_ops import nessie_get_reference
 from processing.trino import TrinoClient
+from quality.rules_config import QualityRule, RuleType
 
 pytestmark = [
     pytest.mark.docker,
@@ -144,3 +148,78 @@ def test_failed_silver_gate_prevents_gold_commit():
     output = run.stdout + run.stderr
     assert "Quality gate BLOCKED downstream publication" in output, output[-4000:]
     assert trino.run(query) == before
+
+
+@pytest.mark.parametrize("entry_point", ["cli", "airflow"])
+def test_blocked_gold_preserves_published_release(entry_point):
+    if entry_point == "airflow" and not subprocess.check_output(
+        ["docker", "compose", "--profile", "orchestration", "ps", "--status", "running", "-q", "airflow-scheduler"],
+        text=True,
+    ).strip():
+        pytest.skip("requires the orchestration profile")
+
+    trino = TrinoClient("data_analyst", base_url=published_url("trino", 8080))
+    query = 'SELECT snapshot_id FROM nessie.gold."agg_daily_revenue$snapshots" ORDER BY committed_at DESC LIMIT 1'
+    before = trino.run(query)
+    snapshot_id = int(before[0][0])
+    nessie_uri = published_url("nessie", 19120) + "/api/v2"
+    ref = subprocess.check_output(
+        ["docker", "compose", "--profile", "core", "exec", "-T", "spark-master", "printenv", "NESSIE_DEFAULT_REF"],
+        text=True,
+    ).strip()
+    original_head = nessie_get_reference(ref, nessie_uri)["hash"]
+
+    # The rule passes on the published aggregate and blocks only after reading the staged overwrite.
+    rule_id = "block_staged_gold_" + uuid.uuid4().hex[:12]
+    rule = QualityRule(
+        rule_id=rule_id, name="Detect a different Gold snapshot", rule_type=RuleType.CUSTOM_SQL,
+        dataset="nessie.gold.agg_daily_revenue",
+        params={"sql": "SELECT COUNT(*) FROM nessie.gold.agg_daily_revenue.refs "
+                       f"WHERE name = 'main' AND snapshot_id <> {snapshot_id}"},
+    )
+    with NamedTemporaryFile(dir="tests/fixtures", prefix="gold-rule-", suffix=".json", mode="w") as file:
+        file.write(f"[{rule.model_dump_json()}]")
+        file.flush()
+        fixture = Path(file.name)
+        fixture.chmod(0o644)
+        rules_env = f"QUALITY_RULES_FILE=/opt/stratum/tests/fixtures/{fixture.name}"
+        if entry_point == "airflow":
+            command = [
+                "docker", "compose", "--profile", "orchestration", "exec", "-T", "-e", rules_env,
+                "airflow-scheduler", "airflow", "tasks", "test", "taxi_batch", "publish_gold",
+                datetime.now(timezone.utc).isoformat(),
+            ]
+        else:
+            command = [
+                "docker", "compose", "--profile", "core", "exec", "-T", "-e", rules_env, "spark-master",
+                "/opt/spark/bin/spark-submit", "/opt/stratum/processing/batch_pipeline.py",
+                "--stage", "gold", "--run-id", rule_id,
+            ]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=300)
+
+    output = result.stdout + result.stderr
+    assert result.returncode != 0 and "Quality gate BLOCKED downstream publication" in output, output[-5000:]
+    assert rule_id in output, output[-5000:]
+    statement = f"SELECT observed_value FROM quality_rule_results WHERE rule_id = '{rule_id}'"
+    observed = subprocess.check_output(
+        [
+            "docker", "compose", "--profile", "core", "exec", "-T", "postgres", "sh", "-c",
+            'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -c "$1"', "sh", statement,
+        ],
+        text=True,
+    ).strip()
+    assert observed == "violations=1"
+    assert nessie_get_reference(ref, nessie_uri)["hash"] == original_head
+    assert trino.run(query) == before
+
+
+def test_gold_publish_recovers_from_partial_writes_and_checks_expected_head():
+    result = subprocess.run(
+        [
+            "docker", "compose", "--profile", "core", "exec", "-T", "spark-master",
+            "/opt/spark/bin/spark-submit", "--conf", "spark.cores.max=1",
+            "/opt/stratum/tests/end_to_end/gold_publication_scenario.py",
+        ],
+        capture_output=True, text=True, timeout=600,
+    )
+    assert result.returncode == 0, (result.stdout + result.stderr)[-6000:]

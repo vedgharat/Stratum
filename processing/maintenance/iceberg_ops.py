@@ -236,6 +236,8 @@ def _create_nessie_reference(
     from_ref: str,
     nessie_uri: str | None,
     from_hash: str | None,
+    *,
+    exist_ok: bool = False,
 ) -> dict[str, Any]:
     source = nessie_get_reference(from_ref, nessie_uri)
     response = requests.post(
@@ -244,7 +246,7 @@ def _create_nessie_reference(
         json={"type": source["type"], "name": source["name"], "hash": from_hash or source["hash"]},
         timeout=15,
     )
-    if response.status_code == 409 and reference_type == "BRANCH":
+    if response.status_code == 409 and exist_ok:
         existing = nessie_get_reference(name, nessie_uri)
         if existing["type"] == "BRANCH" and (from_hash is None or existing["hash"] == from_hash):
             return existing
@@ -258,8 +260,9 @@ def nessie_create_branch(
     nessie_uri: str | None = None,
     *,
     from_hash: str | None = None,
+    exist_ok: bool = True,
 ) -> dict[str, Any]:
-    return _create_nessie_reference(branch_name, "BRANCH", from_ref, nessie_uri, from_hash)
+    return _create_nessie_reference(branch_name, "BRANCH", from_ref, nessie_uri, from_hash, exist_ok=exist_ok)
 
 
 def nessie_create_tag(
@@ -289,6 +292,35 @@ def nessie_merge_branch(
     )
     merge_resp.raise_for_status()
     return merge_resp.json()
+
+
+def nessie_assign_branch(
+    branch: str,
+    source_branch: str,
+    nessie_uri: str | None = None,
+    *,
+    expected_hash: str,
+    source_hash: str,
+) -> dict[str, Any]:
+    """Move a branch to an exact commit if its head still matches the expected hash."""
+    response = requests.put(
+        f"{_nessie_trees_uri(nessie_uri)}/{quote(branch, safe='')}@{expected_hash}",
+        params={"type": "BRANCH"},
+        json={"type": "BRANCH", "name": source_branch, "hash": source_hash},
+        timeout=15,
+    )
+    response.raise_for_status()
+    return response.json()["reference"]
+
+
+def nessie_delete_branch(branch: str, nessie_uri: str | None = None, *, expected_hash: str) -> None:
+    """Delete a temporary branch only while it still points to the expected commit."""
+    response = requests.delete(
+        f"{_nessie_trees_uri(nessie_uri)}/{quote(branch, safe='')}@{expected_hash}",
+        params={"type": "BRANCH"},
+        timeout=15,
+    )
+    response.raise_for_status()
 
 
 def run_maintenance(

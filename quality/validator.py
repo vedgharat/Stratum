@@ -6,7 +6,7 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Literal, Optional
 
 from ingestion.logging_utils import get_logger
 from quality.rules_config import GateSeverity, QualityRule, RuleType, default_lakehouse_rules
@@ -193,9 +193,13 @@ def evaluate_gx_dataframe(df: Any, required_columns: List[str], non_null_columns
 class DataQualityValidator:
     """Evaluates QualityRule suites over Trino SQL (or any SQL executor callable)."""
 
-    def __init__(self, query_fn: SqlQueryFn, store: Optional[QualityStore] = None) -> None:
+    def __init__(
+        self, query_fn: SqlQueryFn, store: Optional[QualityStore] = None, *,
+        dialect: Literal["trino", "spark"] = "trino",
+    ) -> None:
         self.query_fn = query_fn
         self.store = store
+        self.dialect = dialect
 
     def evaluate_rule(self, rule: QualityRule) -> RuleExecutionResult:
         t = rule.rule_type
@@ -334,9 +338,11 @@ class DataQualityValidator:
 
         if t == RuleType.FRESHNESS:
             max_age = int(p.get("max_age_hours", 24))
-            row = self.query_fn(
-                f"SELECT DATE_DIFF('hour', MAX({col}), CURRENT_TIMESTAMP) AS age_hours FROM {ds}"
-            )[0]
+            age_sql = (
+                f"TIMESTAMPDIFF(HOUR, MAX({col}), CURRENT_TIMESTAMP)" if self.dialect == "spark"
+                else f"DATE_DIFF('hour', MAX({col}), CURRENT_TIMESTAMP)"
+            )
+            row = self.query_fn(f"SELECT {age_sql} AS age_hours FROM {ds}")[0]
             age = int(row[0]) if row[0] is not None else 999999
             return RuleExecutionResult(
                 rule_id=rule.rule_id,
