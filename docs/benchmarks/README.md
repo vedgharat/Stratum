@@ -1,6 +1,6 @@
 # Reproduce measurements
 
-The [ARM64 report](arm64-100k.md) records the 100,000-row worker comparison and the tuned 1,000,000-row run, including replay and reconciliation.
+The [ARM64 report](arm64-100k.md) records the 100,000-row worker comparison and the tuned 1,000,000-row run. The [AMD64 release run](https://github.com/vedgharat/Stratum/actions/runs/47368926948) records the two-million-row load and replay. Both reports include reconciliation.
 
 Use a fresh Compose project for the first batch at each scale. Start one worker with `make up-core`, and run the benchmark with the installed host Python.
 
@@ -8,7 +8,7 @@ Use a fresh Compose project for the first batch at each scale. Start one worker 
 .venv/bin/python -m benchmarks.run --rows 100000
 ```
 
-Repeat with `--rows 1000000` or `10000000` when disk and memory permit. Compare with `make up-core SPARK_WORKERS=2` using a fresh catalog at the same scale and the same Spark memory and shuffle settings. The generator streams Parquet in bounded chunks into a timestamped directory under `data/raw/synthetic/benchmarks`. Pass `--raw-dir` to place the generated fixture in another directory within the project.
+Repeat with `--rows 1000000`, `2000000`, or `10000000` when disk and memory permit. Compare with `make up-core SPARK_WORKERS=2` using a fresh catalog at the same scale and the same Spark memory and shuffle settings. Add `--compare-refresh` to time a full Silver reprocessing batch on the same input after the incremental replay. Both batches reconcile against the first published Gold result. The generator streams Parquet in bounded chunks into a timestamped directory under `data/raw/synthetic/benchmarks`. Pass `--raw-dir` to place the generated fixture in another directory within the project.
 
 On the measured 5.8 GiB Docker VM, the million-row run used `TRINO_CONTAINER_MEMORY=2560M make up-core SPARK_WORKERS=1` with the default two-way task concurrency and four-driver cap. Use `docker stats --no-stream` during the run to sample CPU and memory usage.
 

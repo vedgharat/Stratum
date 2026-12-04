@@ -105,6 +105,11 @@ jobs:
         run: |
           sed 's/^-Xmx.*/-Xmx3584M/' infrastructure/trino/jvm.config > "$RUNNER_TEMP/stratum-trino-jvm.config"
           printf 'TRINO_JVM_CONFIG=%s\n' "$RUNNER_TEMP/stratum-trino-jvm.config" >> "$GITHUB_ENV"
+      - name: Size Spark for larger Gold writes
+        if: inputs.benchmark_rows > 2000000
+        run: |
+          printf '%s\n' SPARK_EXECUTOR_MEMORY=4g SPARK_WORKER_MEMORY=4g \
+            SPARK_WORKER_CONTAINER_MEMORY=6144M SPARK_SHUFFLE_PARTITIONS=128 >> "$GITHUB_ENV"
       - run: make up-core
       - name: Run and measure the batch benchmark
         run: |
