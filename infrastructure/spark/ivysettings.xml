@@ -1,6 +1,9 @@
 <ivysettings>
   <settings defaultResolver="maven-central"/>
   <resolvers>
-    <ibiblio name="maven-central" m2compatible="true" root="https://repo.maven.apache.org/maven2"/>
+    <chain name="maven-central" returnFirst="true">
+      <ibiblio name="apache-central" m2compatible="true" root="https://repo.maven.apache.org/maven2"/>
+      <ibiblio name="sonatype-central" m2compatible="true" root="https://repo1.maven.org/maven2"/>
+    </chain>
   </resolvers>
 </ivysettings>

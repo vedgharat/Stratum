@@ -23,8 +23,10 @@ COPY --from=spark-distribution /opt/spark /opt/spark
 
 # Pre-resolve Iceberg, Nessie, S3A, Kafka, Avro, and PostgreSQL JARs into /opt/spark/jars
 COPY infrastructure/spark/ivysettings.xml /tmp/ivysettings.xml
-RUN mkdir -p /tmp/ivy && \
-    echo ":quit" | /opt/spark/bin/spark-shell \
+RUN set -eu; \
+    mkdir -p /tmp/ivy; \
+    for attempt in 1 2 3; do \
+      if printf '%s\n' ':quit' | /opt/spark/bin/spark-shell \
       --master "local[1]" \
       --conf spark.jars.ivy=/tmp/ivy \
       --conf spark.jars.ivySettings=/tmp/ivysettings.xml \
@@ -35,7 +37,10 @@ org.apache.hadoop:hadoop-aws:3.3.4,\
 com.amazonaws:aws-java-sdk-bundle:1.12.262,\
 org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.5,\
 org.apache.spark:spark-avro_2.12:3.5.5,\
-org.postgresql:postgresql:42.7.4 && \
+org.postgresql:postgresql:42.7.4; then break; fi; \
+      test "$attempt" -lt 3; \
+      sleep "$((attempt * 5))"; \
+    done; \
     test -n "$(ls -A /tmp/ivy/jars 2>/dev/null)" && \
     cp /tmp/ivy/jars/*.jar /opt/spark/jars/ && \
     rm -rf /tmp/ivy /root/.ivy2
