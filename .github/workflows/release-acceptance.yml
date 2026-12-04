@@ -11,6 +11,10 @@ on:
         description: Synthetic trips for the scale check
         type: number
         default: 2000000
+      benchmark_compare_refresh:
+        description: Also time a full Silver reprocessing batch
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -90,6 +94,7 @@ jobs:
       TRINO_QUERY_MAX_MEMORY_PER_NODE: 2048MB
       TRINO_QUERY_TIMEOUT: 240s
       BENCHMARK_ROWS: ${{ inputs.benchmark_rows }}
+      BENCHMARK_COMPARE_REFRESH: ${{ inputs.benchmark_compare_refresh }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -101,7 +106,14 @@ jobs:
           sed 's/^-Xmx.*/-Xmx3584M/' infrastructure/trino/jvm.config > "$RUNNER_TEMP/stratum-trino-jvm.config"
           printf 'TRINO_JVM_CONFIG=%s\n' "$RUNNER_TEMP/stratum-trino-jvm.config" >> "$GITHUB_ENV"
       - run: make up-core
-      - run: python -m scripts.measure_compose --output benchmarks/results/scale-usage.jsonl -- python -m benchmarks.run --rows "$BENCHMARK_ROWS"
+      - name: Run and measure the batch benchmark
+        run: |
+          benchmark_args=(--rows "$BENCHMARK_ROWS")
+          if [[ "$BENCHMARK_COMPARE_REFRESH" == true ]]; then
+            benchmark_args+=(--compare-refresh)
+          fi
+          python -m scripts.measure_compose --output benchmarks/results/scale-usage.jsonl -- \
+            python -m benchmarks.run "${benchmark_args[@]}"
       - if: always()
         uses: actions/upload-artifact@v4
         with:

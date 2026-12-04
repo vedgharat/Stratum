@@ -62,12 +62,20 @@ def execute(command: list[str], log: Path, timeout: int = 7200) -> float:
     return time.perf_counter() - start
 
 
+def reconcile(trino: TrinoClient, expected: tuple, operation: str) -> None:
+    observed = trino.run(FINGERPRINT)[0]
+    matches = observed[:3] == expected[:3] and abs(observed[3] - expected[3]) < 0.001
+    if not matches:
+        raise RuntimeError(f"Gold fingerprint changed after {operation}.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rows", type=int, default=100_000)
     parser.add_argument("--output", type=Path, default=Path("benchmarks/results"))
     parser.add_argument("--raw-dir", type=Path, help="Fixture directory inside the mounted project")
     parser.add_argument("--query-runs", type=int, default=5)
+    parser.add_argument("--compare-refresh", action="store_true", help="Also time a full Silver reprocessing batch.")
     options = parser.parse_args()
     if options.rows < 1 or options.query_runs < 1:
         parser.error("--rows and --query-runs must be positive")
@@ -109,8 +117,14 @@ def main() -> None:
         raise RuntimeError(f"Gold did not reconcile after batch: {first[:2]}")
     print(f"First batch reconciled {first[1]:,} distinct Gold events in {batch_seconds:.2f}s.", flush=True)
     replay_seconds = execute(prefix + flags + ["--run-id", f"benchmark-{stamp}-replay"], result_dir / "replay.log")
-    replay = trino.run(FINGERPRINT)[0]
-    assert first[:3] == replay[:3] and abs(first[3] - replay[3]) < 0.001
+    reconcile(trino, first, "incremental replay")
+    refresh_seconds = None
+    if options.compare_refresh:
+        refresh_seconds = execute(
+            prefix + flags + ["--full-refresh", "--run-id", f"benchmark-{stamp}-refresh"],
+            result_dir / "full-refresh.log",
+        )
+        reconcile(trino, first, "full Silver reprocessing")
 
     latencies = []
     sql = "SELECT trip_date, sum(trip_count) FROM nessie.gold.agg_daily_revenue GROUP BY trip_date ORDER BY trip_date"
@@ -141,6 +155,8 @@ def main() -> None:
         "gold_data_files": file_count,
         "gold_data_file_bytes": file_bytes,
     }
+    if refresh_seconds is not None:
+        result["full_refresh_wall_seconds"] = refresh_seconds
     (result_dir / "results.json").write_text(json.dumps(result, indent=2) + "\n")
     print(result_dir / "results.json")
 
