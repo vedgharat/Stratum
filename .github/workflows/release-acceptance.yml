@@ -89,7 +89,7 @@ jobs:
       SPARK_WORKER_CONTAINER_MEMORY: 4096M
       SPARK_SHUFFLE_PARTITIONS: '48'
       ICEBERG_VECTORIZATION_ENABLED: 'false'
-      TRINO_CONTAINER_MEMORY: 5120M
+      TRINO_CONTAINER_MEMORY: 6144M
       TRINO_QUERY_MAX_MEMORY: 2560MB
       TRINO_QUERY_MAX_MEMORY_PER_NODE: 2048MB
       TRINO_QUERY_TIMEOUT: 240s
@@ -125,5 +125,9 @@ jobs:
         run: |
           df -h . /var/lib/docker
           docker compose --profile core ps -a
+          docker events --since 60m --until "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" \
+            --filter event=oom --filter event=die \
+            --format '{{.Time}} {{.Action}} {{index .Actor.Attributes "name"}} {{index .Actor.Attributes "exitCode"}}'
       - if: always()
         run: docker compose --profile core down -v

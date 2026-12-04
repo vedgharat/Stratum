@@ -42,7 +42,9 @@ def report_failure(log: Path) -> None:
         key=len,
         reverse=True,
     )
-    pattern = re.compile(r"ERROR|Exception|Caused by|exit(?:ed)? (?:with |status |code )", re.IGNORECASE)
+    pattern = re.compile(
+        r"ERROR|Exception|Caused by|could not evaluate|exit(?:ed)? (?:with |status |code )", re.IGNORECASE,
+    )
     with log.open(errors="replace") as stream:
         details = deque((line.rstrip() for line in stream if pattern.search(line)), maxlen=32)
     for line in details:
