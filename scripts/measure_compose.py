@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import subprocess
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event, Thread
 
@@ -16,7 +17,8 @@ def stats(containers: list[str]) -> dict:
         text=True, timeout=15,
     )
     return {
-        "at_utc": datetime.now(timezone.utc).isoformat(),
+        "at_utc": datetime.now(UTC).isoformat(),
+        "workspace_free_bytes": shutil.disk_usage(Path.cwd()).free,
         "containers": [json.loads(line) for line in output.splitlines() if line.strip()],
     }
 

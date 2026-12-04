@@ -6,10 +6,12 @@ import argparse
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from collections import deque
+from datetime import UTC, datetime
 from pathlib import Path
 
 from processing.trino import TrinoClient
@@ -25,10 +27,38 @@ def output(command: list[str]) -> str:
     return subprocess.check_output(command, text=True, timeout=40).strip()
 
 
+def report_failure(log: Path) -> None:
+    # A Spark log can end with only the frames from its outer stack trace.
+    values = list(os.environ.items())
+    env_file = Path(".env")
+    if env_file.is_file():
+        for line in env_file.read_text().splitlines():
+            if not line.lstrip().startswith("#"):
+                name, _, value = line.partition("=")
+                values.append((name.strip(), value.strip().strip("'\"")))
+    secret_name = re.compile(r"PASS|SECRET|TOKEN|KEY", re.IGNORECASE)
+    secrets = sorted(
+        {value for name, value in values if value and secret_name.search(name)},
+        key=len,
+        reverse=True,
+    )
+    pattern = re.compile(r"ERROR|Exception|Caused by|exit(?:ed)? (?:with |status |code )", re.IGNORECASE)
+    with log.open(errors="replace") as stream:
+        details = deque((line.rstrip() for line in stream if pattern.search(line)), maxlen=32)
+    for line in details:
+        for secret in secrets:
+            line = line.replace(secret, "[redacted]")
+        print(f"benchmark | {line[:1200]}", flush=True)
+
+
 def execute(command: list[str], log: Path, timeout: int = 7200) -> float:
     start = time.perf_counter()
-    with log.open("w") as stream:
-        subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=timeout)
+    try:
+        with log.open("w") as stream:
+            subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=timeout)
+    except subprocess.SubprocessError:
+        report_failure(log)
+        raise
     return time.perf_counter() - start
 
 
@@ -41,7 +71,7 @@ def main() -> None:
     options = parser.parse_args()
     if options.rows < 1 or options.query_runs < 1:
         parser.error("--rows and --query-runs must be positive")
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
     root = Path(__file__).resolve().parents[1]
     raw_dir = options.raw_dir or Path("data/raw/synthetic/benchmarks") / stamp
     if not raw_dir.resolve().is_relative_to(root):
@@ -77,6 +107,7 @@ def main() -> None:
     first = trino.run(FINGERPRINT)[0]
     if first[0] != first[1] or (before_rows == 0 and first[0] != options.rows):
         raise RuntimeError(f"Gold did not reconcile after batch: {first[:2]}")
+    print(f"First batch reconciled {first[1]:,} distinct Gold events in {batch_seconds:.2f}s.", flush=True)
     replay_seconds = execute(prefix + flags + ["--run-id", f"benchmark-{stamp}-replay"], result_dir / "replay.log")
     replay = trino.run(FINGERPRINT)[0]
     assert first[:3] == replay[:3] and abs(first[3] - replay[3]) < 0.001

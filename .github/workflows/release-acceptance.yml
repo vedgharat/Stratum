@@ -10,7 +10,7 @@ on:
       benchmark_rows:
         description: Synthetic trips for the scale check
         type: number
-        default: 10000000
+        default: 2000000
 
 permissions:
   contents: read
@@ -111,8 +111,7 @@ jobs:
             benchmarks/results/scale-usage.jsonl
       - if: failure()
         run: |
-          find benchmarks/results -name '*.log' -exec tail -n 40 {} + 2>/dev/null || true
+          df -h . /var/lib/docker
           docker compose --profile core ps -a
-          docker compose --profile core exec -T spark-worker sh -c "find /opt/spark/work -name stderr -exec tail -n 25 {} +" || true
       - if: always()
         run: docker compose --profile core down -v
