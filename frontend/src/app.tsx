@@ -1,7 +1,7 @@
-import { Activity, Boxes, Database, GitBranch, HardDrive, LayoutDashboard, LogOut, Menu, ShieldCheck, Terminal, Users, Wrench } from 'lucide-react'
+import { Database, LayoutDashboard, Server, ShieldCheck, SquareTerminal, UsersRound, Waypoints, Workflow, Wrench } from 'lucide-react'
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { ApiContext, ApiError, errorMessage, request, type RequestApi } from './api'
-import { isEngineer, roleLabels } from './format'
+import { isEngineer } from './format'
 import { decodeSegment, href, navigate, useLocation } from './navigation'
 import { DatasetPageView, Datasets } from './pages/datasets'
 import Lineage from './pages/lineage'
@@ -9,25 +9,22 @@ import { Infrastructure, Maintenance, Pipelines, UserManagement } from './pages/
 import Overview from './pages/overview'
 import Quality from './pages/quality'
 import SqlWorkspace from './pages/sql'
+import { SignInLayout, WorkspaceShell, type NavigationItem } from './shell'
 import type { Session, User } from './types'
-import { Button, Empty, Loading, Notice } from './ui'
+import { Button, Empty, Loading, Notice, PasswordInput } from './ui'
 
 const SESSION_KEY = 'stratum-session'
-const navItems = [
-  { path: '/overview', label: 'Overview', icon: LayoutDashboard },
-  { path: '/datasets', label: 'Data explorer', icon: Database },
-  { path: '/sql', label: 'SQL workspace', icon: Terminal },
-  { path: '/pipelines', label: 'Pipelines', icon: Activity },
-  { path: '/quality', label: 'Data quality', icon: ShieldCheck },
-  { path: '/lineage', label: 'Lineage', icon: GitBranch },
-  { path: '/maintenance', label: 'Maintenance', icon: Wrench },
-  { path: '/infrastructure', label: 'Infrastructure', icon: HardDrive },
-  { path: '/users', label: 'Users', icon: Users },
+const navItems: NavigationItem[] = [
+  { path: '/overview', label: 'Overview', icon: LayoutDashboard, tone: 'blue', group: 'Workspace' },
+  { path: '/datasets', label: 'Data explorer', icon: Database, tone: 'cyan', group: 'Workspace' },
+  { path: '/sql', label: 'SQL workspace', icon: SquareTerminal, tone: 'violet', group: 'Workspace' },
+  { path: '/quality', label: 'Data quality', icon: ShieldCheck, tone: 'green', group: 'Workspace' },
+  { path: '/lineage', label: 'Lineage', icon: Waypoints, tone: 'teal', group: 'Workspace' },
+  { path: '/pipelines', label: 'Pipelines', icon: Workflow, tone: 'blue', group: 'Operations' },
+  { path: '/maintenance', label: 'Maintenance', icon: Wrench, tone: 'amber', group: 'Operations' },
+  { path: '/infrastructure', label: 'Infrastructure', icon: Server, tone: 'cyan', group: 'Operations' },
+  { path: '/users', label: 'Users', icon: UsersRound, tone: 'violet', group: 'Administration' },
 ]
-
-function Brand() {
-  return <div className="brand"><span className="brand-mark"><Boxes size={22} /></span><strong>Stratum</strong></div>
-}
 
 export function App() {
   const [token, setToken] = useState(() => sessionStorage.getItem(SESSION_KEY) ?? '')
@@ -35,7 +32,6 @@ export function App() {
   const [checking, setChecking] = useState(Boolean(token))
   const [loginError, setLoginError] = useState('')
   const [submitting, setSubmitting] = useState(false)
-  const [menuOpen, setMenuOpen] = useState(false)
   const { path, params } = useLocation()
 
   const clearSession = useCallback(() => {
@@ -98,17 +94,16 @@ export function App() {
     }
   }
 
-  if (checking) return <main className="login-layout"><Loading label="Checking your session" /></main>
-  if (!user) return <main className="login-layout">
-    <section className="login-card"><Brand /><h1>Sign in</h1><p>Access your lakehouse workspace.</p>
-      <form className="form-stack" onSubmit={signIn}>
-        {loginError && <Notice>{loginError}</Notice>}
-        <label>Username<input name="username" autoComplete="username" required maxLength={64} /></label>
-        <label>Password<input name="password" autoComplete="current-password" type="password" required maxLength={256} /></label>
-        <Button type="submit" variant="primary" disabled={submitting}>{submitting ? 'Signing in…' : 'Sign in'}</Button>
-      </form>
-    </section>
-  </main>
+  if (checking) return <SignInLayout><Loading label="Checking your session" /></SignInLayout>
+  if (!user) return <SignInLayout>
+    <h1>Sign in to Stratum</h1><p className="login-description">Enter your username and password to access your workspace.</p>
+    <form className="form-stack" onSubmit={signIn}>
+      {loginError && <Notice>{loginError}</Notice>}
+      <label>Username<input name="username" autoComplete="username" required maxLength={64} /></label>
+      <PasswordInput label="Password" name="password" autoComplete="current-password" required maxLength={256} />
+      <Button type="submit" variant="primary" disabled={submitting}>{submitting ? 'Signing in…' : 'Sign in'}</Button>
+    </form>
+  </SignInLayout>
 
   const engineer = isEngineer(user.role)
   const permitted = navItems.filter(item => (
@@ -135,26 +130,6 @@ export function App() {
   }
 
   return <ApiContext.Provider value={api}>
-    <div className="app-shell">
-      <aside className={'sidebar' + (menuOpen ? ' sidebar-open' : '')}>
-        <a className="brand-link" href={href('/overview')} onClick={() => setMenuOpen(false)}><Brand /></a>
-        <nav aria-label="Workspace">{permitted.map(({ path: route, label, icon: Icon }) =>
-          <a href={href(route)} key={route} aria-current={active?.path === route ? 'page' : undefined}
-            onClick={() => setMenuOpen(false)}><Icon size={18} />{label}</a>)}</nav>
-        <div className="sidebar-foot"><span className="initial">{user.username.slice(0, 1).toUpperCase()}</span>
-          <div><strong>{user.username}</strong><small>{roleLabels[user.role]}</small></div>
-          <Button variant="ghost" size="icon" aria-label="Sign out" onClick={() => void signOut()}><LogOut size={17} /></Button>
-        </div>
-      </aside>
-      {menuOpen && <button className="mobile-shade" onClick={() => setMenuOpen(false)} aria-label="Close navigation" />}
-      <main className="workspace">
-        <div className="topbar">
-          <Button variant="ghost" size="icon" className="mobile-toggle" aria-label="Open navigation"
-            onClick={() => setMenuOpen(!menuOpen)}><Menu size={20} /></Button>
-          <span>Lakehouse</span><span className="breadcrumbs-slash">/</span><strong>{active?.label || 'Workspace'}</strong>
-        </div>
-        <div className="page-content" key={active?.path}>{view}</div>
-      </main>
-    </div>
+    <WorkspaceShell items={permitted} active={active} user={user} onSignOut={() => void signOut()}>{view}</WorkspaceShell>
   </ApiContext.Provider>
 }

@@ -1,11 +1,12 @@
-import { Activity, Database, Play, RotateCcw, Server, ShieldCheck, Wrench } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { Activity, Database, ListChecks, Play, RotateCcw, Server, ShieldCheck, Wrench } from 'lucide-react'
+import { lazy, Suspense, useState, type FormEvent } from 'react'
 import { errorMessage, pipelinePath, segment, useApi, useResource } from '../api'
 import { bytes, count, duration, isEngineer, roleLabels, timestamp } from '../format'
-import { Graph } from '../graph'
 import { href, navigate } from '../navigation'
 import { roles, type InfrastructureData, type Pipeline, type PipelineRun, type PipelineTask, type Role, type User } from '../types'
-import { Button, Empty, Loading, Notice, PageHeader, Panel, Refresh, Status } from '../ui'
+import { Button, DataTable, Empty, IconTile, Loading, Notice, PageHeader, Panel, Refresh, Status } from '../ui'
+
+const Graph = lazy(() => import('../graph'))
 
 export function Pipelines({ user, params }: { user: User; params: URLSearchParams }) {
   const api = useApi()
@@ -50,54 +51,63 @@ export function Pipelines({ user, params }: { user: User; params: URLSearchParam
   }
 
   const tasks = details.data ?? []
-  const children = new Set(tasks.flatMap(task => task.downstream_task_ids ?? []))
+  const taskIds = new Set(tasks.map(task => task.task_id))
   const taskLinks = tasks.flatMap(task => (task.downstream_task_ids ?? []).map(target => ({
     id: task.task_id + ':' + target, source: task.task_id, target,
-  }))).filter(link => tasks.some(task => task.task_id === link.target))
+  }))).filter(link => taskIds.has(link.target))
   return <>
     <PageHeader title="Pipelines" description="Manage and review Airflow runs."
       action={<Refresh onClick={() => { list.refresh(); runs.refresh(); details.refresh() }} loading={list.loading || runs.loading} />} />
     {list.error && <Notice retry={list.refresh}>{list.error}</Notice>}
     {list.loading && !list.data && <Loading label="Loading pipelines" />}
-    {list.data?.length === 0 && <Empty title="No pipelines found" icon={Activity} />}
+    {list.data?.length === 0 && <Panel><Empty title="No pipelines found" icon={Activity} /></Panel>}
     {selected && list.data && <div className="stack">
-      <Panel title="Pipeline" action={<label className="inline-field"><span className="sr-only">Choose pipeline</span>
-        <select value={selected} onChange={e => { setLogTask(''); navigate('/pipelines', { dag: e.target.value }) }}>
-          {list.data.map(item => <option key={item.dag_id}>{item.dag_id}</option>)}
-        </select></label>}>
-        <div className="panel-inset"><p>{list.data.find(item => item.dag_id === selected)?.description}</p>
-          {isEngineer(user.role) && <form className="form-stack trigger-form" onSubmit={start}>
-            <label>Run configuration<textarea name="config" className="mono" defaultValue="{}" rows={2} /></label>
-            <Button type="submit" variant="primary" disabled={busy}><Play size={15} />Run pipeline</Button>
-          </form>}
-          {message && <Notice>{message}</Notice>}
-        </div>
-      </Panel>
-      <Panel title="Execution history">
-        {runs.error && <div className="panel-inset"><Notice retry={runs.refresh}>{runs.error}</Notice></div>}
-        {runs.loading && !runs.data && <Loading />}
-        {runs.data?.length === 0 && <Empty title="No runs yet" />}
-        {!!runs.data?.length && <div className="table-scroll"><table><thead><tr><th>Run</th><th>Status</th><th>Started</th><th>Finished</th></tr></thead>
-          <tbody>{runs.data.map(run => <tr key={run.dag_run_id} className={runId === run.dag_run_id ? 'selected-row' : undefined}>
-            <td><a className="table-primary mono" href={href('/pipelines', { dag: selected, run: run.dag_run_id })}
-              onClick={() => setLogTask('')}>{run.dag_run_id}</a></td>
-            <td><Status value={run.state} /></td><td>{timestamp(run.start_date)}</td><td>{timestamp(run.end_date)}</td>
-          </tr>)}</tbody></table></div>}
-      </Panel>
-      {runId && <Panel title="Run tasks" action={isEngineer(user.role) ? <Button onClick={() => void retry()} disabled={busy}>
+      <div className="pipeline-grid">
+        <Panel title="Pipeline" action={<label className="inline-field"><span className="sr-only">Choose pipeline</span>
+          <select value={selected} onChange={e => { setLogTask(''); navigate('/pipelines', { dag: e.target.value }) }}>
+            {list.data.map(item => <option key={item.dag_id}>{item.dag_id}</option>)}
+          </select></label>}>
+          <div className="panel-inset"><p className="subtle">{list.data.find(item => item.dag_id === selected)?.description}</p>
+            {isEngineer(user.role) && <form className="form-stack trigger-form" onSubmit={start}>
+              <label>Run configuration<textarea name="config" className="mono" defaultValue="{}" rows={2} /></label>
+              <Button type="submit" variant="primary" disabled={busy}><Play size={15} />Run pipeline</Button>
+            </form>}
+            {message && <div className="mt-3"><Notice>{message}</Notice></div>}
+          </div>
+        </Panel>
+        <Panel title="Execution history">
+          {runs.error && <div className="panel-inset"><Notice retry={runs.refresh}>{runs.error}</Notice></div>}
+          {runs.loading && !runs.data && <Loading />}
+          {runs.data?.length === 0 && <Empty title="No runs yet" />}
+          {!!runs.data?.length && <DataTable caption="Pipeline execution history"><thead><tr>
+            <th scope="col">Run</th><th scope="col">Status</th><th scope="col">Started</th><th scope="col">Finished</th></tr></thead>
+            <tbody>{runs.data.map(run => <tr key={run.dag_run_id} className={runId === run.dag_run_id ? 'selected-row' : undefined}>
+              <td><a className="table-primary mono" href={href('/pipelines', { dag: selected, run: run.dag_run_id })}
+                onClick={() => setLogTask('')}>{run.dag_run_id}</a></td>
+              <td><Status value={run.state} /></td><td>{timestamp(run.start_date)}</td><td>{timestamp(run.end_date)}</td>
+            </tr>)}</tbody></DataTable>}
+        </Panel>
+      </div>
+      {runId && <Panel title="Run tasks" icon={ListChecks} action={isEngineer(user.role) ? <Button onClick={() => void retry()} disabled={busy}>
         <RotateCcw size={15} />Retry failed tasks</Button> : undefined}>
         {details.error && <div className="panel-inset"><Notice retry={details.refresh}>{details.error}</Notice></div>}
         {details.loading && !details.data && <Loading />}
-        {!!taskLinks.length && <Graph name="Task dependencies" links={taskLinks}
-          items={tasks.map((task, index) => ({ id: task.task_id, column: children.has(task.task_id) ? Math.min(index, 4) : 0,
-            label: <div className="graph-label"><span>{task.task_id}</span><Status value={task.state} /></div> }))}
-          selected={logTask} onSelect={setLogTask} />}
-        {!!tasks.length && <div className="table-scroll"><table><thead><tr><th>Task</th><th>Status</th><th>Attempt</th><th /></tr></thead>
+        {!!taskLinks.length && <Suspense fallback={<div className="graph-canvas graph-loading"><Loading label="Loading task graph" /></div>}>
+          <Graph key={runPath} name="Task dependencies" links={taskLinks}
+            items={tasks.map(task => ({ id: task.task_id,
+              label: <div className="graph-label"><IconTile icon={ListChecks} tone="violet" size={18} />
+                <div><strong title={task.task_id}>{task.task_id}</strong><Status value={task.state} /></div>
+              </div> }))}
+            selected={logTask} onSelect={setLogTask} />
+        </Suspense>}
+        {!!tasks.length && <DataTable caption="Pipeline run tasks"><thead><tr>
+          <th scope="col">Task</th><th scope="col">Status</th><th scope="col">Attempt</th>{isEngineer(user.role) && <th scope="col">Log</th>}</tr></thead>
           <tbody>{tasks.map(task => <tr key={task.task_id}><td>{task.task_id}</td><td><Status value={task.state} /></td><td>{task.try_number}</td>
-            <td>{isEngineer(user.role) && <Button size="small" onClick={() => setLogTask(task.task_id)}>View log</Button>}</td></tr>)}</tbody>
-        </table></div>}
+            {isEngineer(user.role) && <td><Button size="small" aria-pressed={logTask === task.task_id} onClick={() => setLogTask(task.task_id)}>View log</Button></td>}</tr>)}</tbody>
+        </DataTable>}
         {isEngineer(user.role) && logs.error && <div className="panel-inset"><Notice retry={logs.refresh}>{logs.error}</Notice></div>}
-        {isEngineer(user.role) && logs.data && <pre className="log-output">{logs.data.content}</pre>}
+        {isEngineer(user.role) && logs.loading && <Loading label="Loading task log" small />}
+        {isEngineer(user.role) && logs.data && <pre className="log-output" tabIndex={0} aria-label={`Log for ${logTask}`}>{logs.data.content}</pre>}
       </Panel>}
     </div>}
   </>
@@ -137,7 +147,7 @@ export function Maintenance({ user, params }: { user: User; params: URLSearchPar
 
   return <>
     <PageHeader title="Lakehouse maintenance" description="Run Iceberg operations through Airflow." />
-    <Panel title="Table operation" action={<Wrench size={18} />}>
+    <Panel title="Table operation" className="maintenance-panel" action={<Wrench size={18} />}>
       <div className="panel-inset"><form className="form-stack" onSubmit={submit}>
         {error && <Notice>{error}</Notice>}
         {run && <Notice variant="success"><a href={href('/pipelines', { dag: 'iceberg_maintenance', run: run.dag_run_id })}>
@@ -176,27 +186,30 @@ export function Infrastructure() {
     {status.data && <div className="secondary-grid">
       <Panel title="Services" action={<Server size={18} />}>
         <dl className="operations-list">{status.data.services.map(item => <div key={item.name}>
-          <dt>{item.name}</dt><dd><Status value={item.status} /></dd></div>)}</dl>
+          <dt><IconTile icon={Server} tone="cyan" size={15} />{item.name}</dt><dd><Status value={item.status} /></dd>
+        </div>)}</dl>
       </Panel>
-      <Panel title="Spark workers" action={<Database size={18} />}>
-        {status.data.spark_workers.length === 0 ? <Empty title="No registered workers" /> : <div className="table-scroll"><table>
-          <thead><tr><th>Worker</th><th>Status</th><th>Cores in use</th><th>Memory in use</th></tr></thead>
-          <tbody>{status.data.spark_workers.map(worker => <tr key={worker.id}>
-            <td className="mono">{worker.id}</td><td><Status value={worker.state} /></td>
-            <td>{count(worker.coresused ?? null)} / {worker.cores}</td>
-            <td>{bytes(worker.memoryused == null ? null : worker.memoryused * 1024 ** 2)} / {bytes(worker.memory * 1024 ** 2)}</td>
-          </tr>)}</tbody>
-        </table></div>}
-      </Panel>
-      <Panel title="Kafka stream">
-        <dl className="operations-list">
-          <div><dt>Maximum partition offset lag</dt><dd>{count(status.data.kafka_offset_lag ?? null)}</dd></div>
-          <div><dt>Last microbatch rate</dt><dd>{status.data.stream_rows_per_second == null
-            ? '—' : count(status.data.stream_rows_per_second) + ' rows/s'}</dd></div>
-          <div><dt>Last microbatch duration</dt><dd>{duration(status.data.stream_batch_seconds == null
-            ? null : status.data.stream_batch_seconds * 1000)}</dd></div>
-        </dl>
-      </Panel>
+      <div className="stack">
+        <Panel title="Spark workers" action={<Database size={18} />}>
+          {status.data.spark_workers.length === 0 ? <Empty title="No registered workers" /> : <DataTable caption="Spark workers">
+            <thead><tr><th scope="col">Worker</th><th scope="col">Status</th><th scope="col">Cores in use</th><th scope="col">Memory in use</th></tr></thead>
+            <tbody>{status.data.spark_workers.map(worker => <tr key={worker.id}>
+              <td className="mono">{worker.id}</td><td><Status value={worker.state} /></td>
+              <td>{count(worker.coresused ?? null)} / {worker.cores}</td>
+              <td>{bytes(worker.memoryused == null ? null : worker.memoryused * 1024 ** 2)} / {bytes(worker.memory * 1024 ** 2)}</td>
+            </tr>)}</tbody>
+          </DataTable>}
+        </Panel>
+        <Panel title="Kafka stream">
+          <dl className="operations-list">
+            <div><dt>Maximum partition offset lag</dt><dd>{count(status.data.kafka_offset_lag ?? null)}</dd></div>
+            <div><dt>Last microbatch rate</dt><dd>{status.data.stream_rows_per_second == null
+              ? '—' : count(status.data.stream_rows_per_second) + ' rows/s'}</dd></div>
+            <div><dt>Last microbatch duration</dt><dd>{duration(status.data.stream_batch_seconds == null
+              ? null : status.data.stream_batch_seconds * 1000)}</dd></div>
+          </dl>
+        </Panel>
+      </div>
     </div>}
   </>
 }
@@ -236,12 +249,15 @@ export function UserManagement({ user }: { user: User }) {
     <div className="secondary-grid">
       <Panel title="Accounts" action={<ShieldCheck size={18} />}>
         {users.loading && !users.data && <Loading />}
-        {users.data && <div className="table-scroll"><table><thead><tr><th>Username</th><th>Role</th></tr></thead>
-          <tbody>{users.data.map(account => <tr key={account.username}><td>{account.username}</td>
+        {users.data && <DataTable caption="Workspace accounts"><thead><tr><th scope="col">Username</th><th scope="col">Role</th></tr></thead>
+          <tbody>{users.data.map(account => <tr key={account.username}><td><div className="account-cell">
+            <span className="initial" aria-hidden="true">{account.username.slice(0, 1).toUpperCase()}</span>
+            <span className="table-primary">{account.username}</span>
+          </div></td>
             <td>{account.username === user.username ? roleLabels[account.role] : <select
               aria-label={'Role for ' + account.username} value={account.role} onChange={e => void change(account.username, e.target.value as Role)}>
               {roles.map(role => <option key={role} value={role}>{roleLabels[role]}</option>)}</select>}</td>
-          </tr>)}</tbody></table></div>}
+          </tr>)}</tbody></DataTable>}
       </Panel>
       <Panel title="Create account"><div className="panel-inset"><form className="form-stack" onSubmit={create}>
         <label>Username<input name="username" required maxLength={64} autoComplete="off" /></label>

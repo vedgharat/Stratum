@@ -105,7 +105,7 @@ export default function SqlWorkspace({ queryId }: { queryId: string | null }) {
               <Button variant="primary" onClick={() => execute(false)} disabled={busy || !sql.trim()}><Play size={15} />Run query</Button>
               <Button onClick={() => execute(true)} disabled={busy || !sql.trim()}><ScanLine size={15} />Explain plan</Button>
               {isActive && <Button onClick={cancel} disabled={busy}><Square size={14} />Cancel query</Button>}
-            </div><kbd>Ctrl / ⌘ ↵</kbd>
+            </div><kbd aria-label="Control or Command plus Enter">Ctrl / ⌘ + Enter</kbd>
           </div>
         </Panel>
         {actionError && <Notice>{actionError}</Notice>}
@@ -117,8 +117,9 @@ export default function SqlWorkspace({ queryId }: { queryId: string | null }) {
           {queryId && !result && !fetchError && <Loading label="Loading query" />}
           {result && <>
             {result.error && <div className="panel-inset"><Notice>{result.error}</Notice></div>}
-            <div className="result-toolbar">
-              <Status value={result.status} /><span>{count(result.rows.length)} rows returned</span>
+            <div className="result-toolbar" aria-live="polite">
+              {result.status === 'finished' && <Status value={result.status} />}
+              <span>{count(result.rows.length)} {result.rows.length === 1 ? 'row' : 'rows'} returned</span>
               <span>{duration(numberStat(result.stats, 'elapsedTimeMillis'))} elapsed</span>
               {numberStat(result.stats, 'processedBytes') !== null && <span>{bytes(numberStat(result.stats, 'processedBytes'))} processed</span>}
             </div>

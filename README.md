@@ -4,6 +4,8 @@ Stratum is a local-first lakehouse for batch and streaming data. Spark writes Ap
 
 ![Stratum overview using live lakehouse data](docs/screenshots/overview.png)
 
+The Stratum console adapts the CRM UI Kit for SaaS Dashboards by SaaS Dashboard. [Figma template](https://www.figma.com/community/file/1463555657173424575/crm-ui-kit-for-saas-dashboards) · [CC BY 4.0 license](https://creativecommons.org/licenses/by/4.0/)
+
 ## Run locally
 
 Install Docker Engine with Compose v2, GNU Make, and Python 3.11 or newer. Allocate about 6 GiB of Docker memory for the core and console. A machine with more memory can run additional profiles concurrently. On macOS, Docker Desktop or another compatible local Docker runtime can be used.

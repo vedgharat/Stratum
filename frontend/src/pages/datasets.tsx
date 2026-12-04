@@ -1,10 +1,10 @@
-import { ArrowDownUp, ArrowLeft, ArrowRight, Database, FileText, HardDrive, Layers3, ListTree, Search } from 'lucide-react'
+import { ArrowDownUp, ArrowLeft, ArrowRight, Database, FileText, HardDrive, Layers3, ListTree } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { datasetPath, errorMessage, useApi, useResource } from '../api'
 import { bytes, count, isEngineer, timestamp } from '../format'
 import { href, navigate } from '../navigation'
 import type { Dataset, DatasetDetail, DatasetPage, PreviewData, Role } from '../types'
-import { Button, Empty, Layer, Loading, Metric, Notice, PageHeader, Panel, RecordsTable, Refresh } from '../ui'
+import { Button, DataTable, Empty, Layer, Loading, Metric, Notice, PageHeader, Panel, RecordsTable, Refresh, SearchInput } from '../ui'
 
 const PAGE_SIZE = 25
 
@@ -26,29 +26,28 @@ export function Datasets({ params }: { params: URLSearchParams }) {
     <PageHeader title="Data explorer" description="Find datasets in the catalog and inspect their contents and history."
       action={<Refresh loading={datasets.loading} onClick={datasets.refresh} />} />
     <Panel>
-      <div className="section-toolbar">
+      <div className="section-toolbar catalog-toolbar">
         <form key={search} className="search-form" onSubmit={submit}>
-          <label className="search-input"><Search size={17} /><span className="sr-only">Search datasets</span>
-            <input name="search" placeholder="Search by dataset or schema" defaultValue={search} maxLength={128} />
-          </label><Button type="submit">Search</Button>
+          <SearchInput label="Search datasets" name="search" placeholder="Dataset or schema" defaultValue={search} maxLength={128} />
+          <Button type="submit">Search</Button>
           {search && <Button variant="ghost" asChild><a href={href('/datasets')}>Clear</a></Button>}
         </form>
-        {data && <span className="subtle">{count(data.total)} {data.total === 1 ? 'dataset' : 'datasets'}</span>}
+        {data && <span className="subtle" role="status">{count(data.total)} {data.total === 1 ? 'dataset' : 'datasets'}</span>}
       </div>
       {datasets.error && <div className="panel-inset"><Notice retry={datasets.refresh}>{datasets.error}</Notice></div>}
       {datasets.loading && !data && <Loading label="Loading datasets" />}
       {data && !data.items.length && <Empty title={search ? 'No matching datasets' : 'The catalog is empty'}
         detail={search ? 'Try a dataset name or schema.' : 'Datasets appear here after a pipeline publishes them.'} icon={Database} />}
-      {!!data?.items.length && <div className="table-scroll"><table className="dataset-list">
-        <caption className="sr-only">Catalog datasets</caption><thead><tr>
+      {!!data?.items.length && <DataTable caption="Catalog datasets" className="catalog-table">
+        <thead><tr>
           <th scope="col">Dataset</th><th scope="col">Schema</th><th scope="col">Type</th><th scope="col">Owner</th><th scope="col">Classification</th>
         </tr></thead><tbody>{data.items.map(item => <tr key={item.fqn}>
           <td><a className="table-primary dataset-link" href={href(datasetPath(item.schema_name, item.table_name))}>
-            <div className="table-icon"><Database size={17} /></div><div><strong>{item.table_name}</strong><small>{item.fqn}</small></div>
+            <span className="table-icon"><Database size={17} /></span><div><strong>{item.table_name}</strong><small title={item.fqn}>{item.fqn}</small></div>
           </a></td><td><Layer layer={item.schema_name} /></td><td>{item.table_type.toLowerCase().replace('base ', '')}</td>
           <td>{item.owner ?? '—'}</td><td>{item.classification ? <span className="tag">{item.classification.toLowerCase()}</span> : '—'}</td>
         </tr>)}</tbody>
-      </table></div>}
+      </DataTable>}
       {data && (offset > 0 || data.total > PAGE_SIZE) && <div className="table-pagination">
         <span>{data.items.length ? `${offset + 1}–${offset + data.items.length} of ${count(data.total)}` : `0 of ${count(data.total)}`}</span>
         <div className="flex gap-2">
@@ -84,10 +83,10 @@ export function DatasetPageView({ schema, table, params, role }: {
     {metadata.loading && !data && <Loading label="Loading dataset" />}
     {data && <>
       <div className="metrics-grid">
-        <Metric label="Records" value={count(data.record_count)} icon={Layers3} />
+        <Metric label="Records" value={count(data.record_count)} icon={Layers3} tone="violet" />
         <Metric label="Partitions" value={count(data.partition_count)} icon={ListTree} />
-        <Metric label="Files" value={count(data.file_count)} icon={FileText} />
-        <Metric label="Storage" value={bytes(data.storage_bytes)} icon={HardDrive} />
+        <Metric label="Files" value={count(data.file_count)} icon={FileText} tone="cyan" />
+        <Metric label="Storage" value={bytes(data.storage_bytes)} icon={HardDrive} tone="amber" />
       </div>
       <Panel>
         <nav className="tab-strip" aria-label="Dataset detail">
@@ -106,11 +105,11 @@ export function DatasetPageView({ schema, table, params, role }: {
 
 function Schema({ data }: { data: DatasetDetail }) {
   return <>
-    {data.columns.length === 0 ? <Empty title="No columns found" /> : <div className="table-scroll"><table>
-      <caption className="sr-only">Dataset schema</caption><thead><tr><th scope="col">Column</th><th scope="col">Data type</th><th scope="col">Comment</th></tr></thead>
+    {data.columns.length === 0 ? <Empty title="No columns found" /> : <DataTable caption="Dataset schema">
+      <thead><tr><th scope="col">Column</th><th scope="col">Data type</th><th scope="col">Comment</th></tr></thead>
       <tbody>{data.columns.map(column => <tr key={column.name}><td className="table-primary mono">{column.name}</td>
         <td><code>{column.type}</code></td><td>{column.comment ?? '—'}</td></tr>)}</tbody>
-    </table></div>}
+    </DataTable>}
     {data.definition && <details className="definition"><summary>View table definition</summary><pre>{data.definition}</pre></details>}
   </>
 }
@@ -137,7 +136,7 @@ function Preview({ path, snapshot }: { path: string; snapshot: string }) {
 function Snapshots({ data, path, allowRollback }: { data: DatasetDetail; path: string; allowRollback: boolean }) {
   const { dataset, snapshots } = data
   if (!snapshots.length) return <Empty title="No snapshots available" detail="Iceberg snapshots appear after data commits." icon={ArrowDownUp} />
-  return <div className="table-scroll"><table><caption className="sr-only">Iceberg snapshots</caption><thead><tr>
+  return <DataTable caption="Iceberg snapshots"><thead><tr>
     <th scope="col">Snapshot ID</th><th scope="col">Committed</th><th scope="col">Operation</th><th scope="col">Actions</th>
   </tr></thead><tbody>{snapshots.map(item => <tr key={item.snapshot_id}>
     <td className="mono">{item.snapshot_id}</td><td>{timestamp(item.committed_at)}</td><td><span className="tag">{item.operation}</span></td>
@@ -147,7 +146,7 @@ function Snapshots({ data, path, allowRollback }: { data: DatasetDetail; path: s
         schema: dataset.schema_name, table: dataset.table_name, snapshot: item.snapshot_id,
       })}>Rollback</a></Button>}
     </div></td>
-  </tr>)}</tbody></table></div>
+  </tr>)}</tbody></DataTable>
 }
 
 function Metadata({ data, path, canEdit, refresh }: { data: Dataset; path: string; canEdit: boolean; refresh: () => void }) {
