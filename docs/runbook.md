@@ -92,7 +92,7 @@ The platform API uses scrypt password verification and short-lived revocable bea
 ## Troubleshooting
 
 - If Trino fails to bind on 8080, set `TRINO_HOST_PORT=18080` or another free loopback port. Console traffic continues through the internal address.
-- If Trino runs out of memory, check both Docker memory and the configured query and JVM limits. Trino's local defaults limit task parallelism with `TRINO_TASK_CONCURRENCY` and `TRINO_MAX_DRIVERS_PER_TASK`. `TRINO_CONTAINER_MEMORY` controls the container allowance, including native overhead outside the JVM heap.
+- If Trino runs out of memory, check `TRINO_QUERY_MAX_MEMORY` and `TRINO_QUERY_MAX_MEMORY_PER_NODE`. The per-node cap plus Trino's heap headroom must fit the JVM heap. Use `TRINO_JVM_CONFIG` to mount a tuned JVM settings file and `TRINO_CONTAINER_MEMORY` to allow for native memory above that heap. `TRINO_TASK_CONCURRENCY` and `TRINO_MAX_DRIVERS_PER_TASK` control Trino's task parallelism.
 - If a Spark job cannot reserve an executor, check the worker's advertised free cores and memory. Run only a subset of profiles on a small Docker VM.
 - If a data job reports a missing file, confirm the selected month and whether the source is public or synthetic. The repository is mounted read-only into job containers and the worker must see the same input paths as the driver.
 - If an OpenMetadata health check fails, inspect the database migration and search container logs. The admin endpoint is internal on 8586.
