@@ -1,0 +1,83 @@
+name: Stratum release acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Release checks to run
+        type: choice
+        default: all
+        options: [all, full, scale]
+      benchmark_rows:
+        description: Synthetic trips for the scale check
+        type: number
+        default: 10000000
+
+permissions:
+  contents: read
+
+jobs:
+  full:
+    if: inputs.suite == 'all' || inputs.suite == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      COMPOSE_PROJECT_NAME: stratum-release-full
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e '.[dev]'
+      - run: make up-full
+      - run: make test-full
+        env:
+          # Vendor bootstrap account on this fresh, loopback-only fixture.
+          OPENMETADATA_VERIFY_EMAIL: admin@open-metadata.org
+          OPENMETADATA_VERIFY_PASSWORD: admin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: full-stack-report
+          path: benchmarks/results/full-stack.json
+      - if: failure()
+        run: docker compose --profile full ps -a && docker compose --profile full logs --no-color --tail=60
+      - if: always()
+        run: docker compose --profile full down -v
+
+  scale:
+    if: inputs.suite == 'all' || inputs.suite == 'scale'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      COMPOSE_PROJECT_NAME: stratum-release-scale
+      SPARK_DRIVER_MEMORY: 2g
+      SPARK_MASTER_CONTAINER_MEMORY: 4096M
+      SPARK_EXECUTOR_MEMORY: 2g
+      SPARK_WORKER_MEMORY: 3g
+      SPARK_WORKER_CONTAINER_MEMORY: 4096M
+      SPARK_SHUFFLE_PARTITIONS: '48'
+      TRINO_CONTAINER_MEMORY: 5120M
+      TRINO_QUERY_MAX_MEMORY: 2560MB
+      TRINO_QUERY_TIMEOUT: 240s
+      BENCHMARK_ROWS: ${{ inputs.benchmark_rows }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e '.[dev]'
+      - name: Size Trino's JVM for exact reconciliation
+        run: |
+          sed 's/^-Xmx.*/-Xmx3584M/' infrastructure/trino/jvm.config > "$RUNNER_TEMP/stratum-trino-jvm.config"
+          printf 'TRINO_JVM_CONFIG=%s\n' "$RUNNER_TEMP/stratum-trino-jvm.config" >> "$GITHUB_ENV"
+      - run: make up-core
+      - run: python -m benchmarks.run --rows "$BENCHMARK_ROWS"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scale-report
+          path: benchmarks/results/*/results.json
+      - if: failure()
+        run: |
+          find benchmarks/results -name '*.log' -exec tail -n 40 {} + 2>/dev/null || true
+          docker compose --profile core ps -a
+      - if: always()
+        run: docker compose --profile core down -v
