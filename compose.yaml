@@ -42,7 +42,6 @@ x-airflow-env: &airflow-env
     python -c "import sys; from dataclasses import replace; from ingestion.config import get_settings;
     sys.stdout.write(replace(get_settings().postgres, database='airflow').dsn)"
   AIRFLOW__SCHEDULER__PARSING_PROCESSES: 1
-  AIRFLOW__WEBSERVER__WORKERS: 1
   AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW__WEBSERVER__SECRET_KEY:-}
   AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "false"
   STRATUM_SPARK_DRIVER_HOST: airflow-scheduler
@@ -497,7 +496,19 @@ services:
 
   airflow-webserver:
     <<: *airflow
-    command: webserver
+    # Let Gunicorn manage its workers directly and let Compose check HTTP health.
+    # The Airflow supervisor can terminate a serving master on a worker-count timeout.
+    command:
+      - gunicorn
+      - --bind
+      - 0.0.0.0:8080
+      - --workers
+      - "1"
+      - --timeout
+      - "120"
+      - --config
+      - python:airflow.www.gunicorn_config
+      - airflow.www.app:cached_app()
     depends_on:
       airflow-init: {condition: service_completed_successfully}
     ports:

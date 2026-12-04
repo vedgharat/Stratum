@@ -38,7 +38,8 @@ jobs:
         run: python -m pytest -v 'tests/end_to_end/test_lakehouse.py::test_blocked_gold_preserves_published_release[airflow]'
         env:
           STRATUM_RUN_DOCKER_TESTS: '1'
-      - uses: actions/upload-artifact@v4
+      - if: always()
+        uses: actions/upload-artifact@v4
         with:
           name: full-stack-report
           path: |
@@ -83,6 +84,7 @@ jobs:
       SPARK_WORKER_MEMORY: 3g
       SPARK_WORKER_CONTAINER_MEMORY: 4096M
       SPARK_SHUFFLE_PARTITIONS: '48'
+      ICEBERG_VECTORIZATION_ENABLED: 'false'
       TRINO_CONTAINER_MEMORY: 5120M
       TRINO_QUERY_MAX_MEMORY: 2560MB
       TRINO_QUERY_TIMEOUT: 240s
@@ -99,7 +101,8 @@ jobs:
           printf 'TRINO_JVM_CONFIG=%s\n' "$RUNNER_TEMP/stratum-trino-jvm.config" >> "$GITHUB_ENV"
       - run: make up-core
       - run: python -m scripts.measure_compose --output benchmarks/results/scale-usage.jsonl -- python -m benchmarks.run --rows "$BENCHMARK_ROWS"
-      - uses: actions/upload-artifact@v4
+      - if: always()
+        uses: actions/upload-artifact@v4
         with:
           name: scale-report
           path: |
@@ -109,5 +112,6 @@ jobs:
         run: |
           find benchmarks/results -name '*.log' -exec tail -n 40 {} + 2>/dev/null || true
           docker compose --profile core ps -a
+          docker compose --profile core exec -T spark-worker sh -c "find /opt/spark/work -name stderr -exec tail -n 25 {} +" || true
       - if: always()
         run: docker compose --profile core down -v

@@ -107,7 +107,10 @@ def run_batch_and_stream(trino: TrinoClient, config: dict[str, str]) -> dict:
         )
 
         def batch_finished():
-            runs = response_json(session.get(run_url, params={"limit": 20}, timeout=15))
+            response = session.get(run_url, params={"limit": 20}, timeout=15)
+            if response.status_code == 503:
+                return False
+            runs = response_json(response)
             state = next((run["state"] for run in runs if run["dag_run_id"] == run_id), None)
             if state == "failed":
                 task_states = response_json(session.get(f"{run_url}/{run_id}/tasks", timeout=15))
@@ -229,6 +232,14 @@ def main() -> None:
     result["superset_chart_rows"] = verify_bi(config)
     result["openmetadata"] = verify_governance(config)
     result["monitoring"] = verify_monitoring(config)
+    webserver = subprocess.check_output(
+        [*COMPOSE, "ps", "--status", "running", "-q", "airflow-webserver"],
+        text=True, timeout=20,
+    ).strip()
+    assert webserver, "The Airflow webserver must remain running throughout full-profile verification."
+    assert subprocess.check_output(
+        ["docker", "inspect", "--format", "{{.RestartCount}}", webserver], text=True, timeout=20,
+    ).strip() == "0", "The Airflow webserver restarted during full-profile verification."
     result["docker"] = json.loads(subprocess.check_output([
         "docker", "info", "--format", '{"architecture":{{json .Architecture}},"cpus":{{.NCPU}},"memory_bytes":{{.MemTotal}}}',
     ], text=True, timeout=20))

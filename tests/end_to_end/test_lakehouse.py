@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import TemporaryDirectory
 
 import pytest
 import requests
@@ -153,7 +154,7 @@ def test_failed_silver_gate_prevents_gold_commit():
 @pytest.mark.parametrize("entry_point", ["cli", "airflow"])
 def test_blocked_gold_preserves_published_release(entry_point):
     if entry_point == "airflow" and not subprocess.check_output(
-        ["docker", "compose", "--profile", "orchestration", "ps", "--status", "running", "-q", "airflow-scheduler"],
+        ["docker", "compose", "--profile", "full", "ps", "--status", "running", "-q", "airflow-scheduler"],
         text=True,
     ).strip():
         pytest.skip("requires the orchestration profile")
@@ -177,15 +178,22 @@ def test_blocked_gold_preserves_published_release(entry_point):
         params={"sql": "SELECT COUNT(*) FROM nessie.gold.agg_daily_revenue.refs "
                        f"WHERE name = 'main' AND snapshot_id <> {snapshot_id}"},
     )
-    with NamedTemporaryFile(dir="tests/fixtures", prefix="gold-rule-", suffix=".json", mode="w") as file:
-        file.write(f"[{rule.model_dump_json()}]")
-        file.flush()
-        fixture = Path(file.name)
-        fixture.chmod(0o644)
-        rules_env = f"QUALITY_RULES_FILE=/opt/stratum/tests/fixtures/{fixture.name}"
+    with TemporaryDirectory(dir="tests/fixtures", prefix="gold-rule-") as directory:
+        fixture = Path(directory)
+        fixture.chmod(0o755)
+        (fixture / "rules.json").write_text(f"[{rule.model_dump_json()}]", encoding="utf-8")
+        mounted = f"/opt/stratum/tests/fixtures/{fixture.name}"
+        rules_env = f"QUALITY_RULES_FILE={mounted}/rules.json"
         if entry_point == "airflow":
+            # The DAG validates raw input paths even when only its Gold task is invoked.
+            subprocess.run(
+                [sys.executable, "-m", "scripts.fetch_sample_data", "--synthetic", "--rows", "1",
+                 "--raw-dir", str(fixture / "synthetic")],
+                check=True, timeout=60,
+            )
             command = [
-                "docker", "compose", "--profile", "orchestration", "exec", "-T", "-e", rules_env,
+                "docker", "compose", "--profile", "full", "exec", "-T", "-e", rules_env,
+                "-e", f"STRATUM_RAW_DIR={mounted}",
                 "airflow-scheduler", "airflow", "tasks", "test", "taxi_batch", "publish_gold",
                 datetime.now(timezone.utc).isoformat(),
             ]
