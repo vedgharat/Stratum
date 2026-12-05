@@ -12,7 +12,7 @@ services:
     secrets: [postgres_password, platform_db_password, nessie_db_password]
     configs:
       - source: init_databases
-        target: /docker-entrypoint-initdb.d/01-init-databases.sh
+        target: /docker-entrypoint-initdb.d/01-init-databases.sql
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks: [platform-db, catalog-db]
@@ -215,7 +215,7 @@ volumes:
 
 configs:
   init_databases:
-    file: ./infrastructure/shared/init-databases.sh
+    file: ./infrastructure/shared/init-databases.sql
   init_storage:
     file: ./infrastructure/shared/init-storage.sh
   warehouse_policy:

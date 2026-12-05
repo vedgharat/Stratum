@@ -12,7 +12,7 @@ Repeat with `--rows 1000000`, `2000000`, or `10000000` when disk and memory perm
 
 On the measured 5.8 GiB Docker VM, the million-row run used `TRINO_CONTAINER_MEMORY=2560M make up-core SPARK_WORKERS=1` with the default two-way task concurrency and four-driver cap. Use `docker stats --no-stream` during the run to sample CPU and memory usage.
 
-The default release workflow verifies two million trips. The extended ten-million-trip trial on the four-vCPU AMD64 runner exhausted Spark's 4 GiB executor heap during the staged Gold fact-table write. [Extended trial](https://github.com/vedgharat/Stratum/actions/runs/47373473912/job/145182287641)
+The default release workflow verifies two million trips. The ten-million-trip run used a four-vCPU AMD64 runner, one 4 GiB Spark executor, 128 shuffle partitions, and `ICEBERG_ADVISORY_PARTITION_SIZE_BYTES=67108864`. This Compose setting passes a 64 MiB Iceberg write shuffle target to Spark. The previous run with the same heap and Iceberg's default target exhausted heap during the staged Gold fact-table write. [Passing run](https://github.com/vedgharat/Stratum/actions/runs/47388699295) · [Earlier trial](https://github.com/vedgharat/Stratum/actions/runs/47373473912/job/145182287641)
 
 The script records Docker architecture, CPU count, memory, Spark worker allocations, fixture size, batch and replay duration, Gold rows and key checksum, physical file size, and individual Trino request durations. Batch time includes driver startup and quality checks. Query latency includes the client and network. Compare results only with the input and environment attached. Replays verify logical table equality.
 

@@ -38,7 +38,7 @@ make up-app               # Start core + application (FastAPI + React UI)
 - [x] Phase 6: SQL and Great Expectations quality gates, OpenMetadata schemas, lineage and native quality history, and local API roles
 - [x] Phase 7: FastAPI and the React/TypeScript console through live browser and API acceptance checks
 - [x] Phase 8: Live Prometheus scrapes, provisioned Grafana dashboard, and Superset charts against Gold
-- [x] Phase 9: Verified worker and object-storage restarts, active-write Spark and Kafka recovery, fresh-volume restore, the 100,000-row worker and refresh comparisons, and exact batch replay through two million trips. The extended ten-million-trip trial exhausted Spark executor heap during the Gold write.
+- [x] Phase 9: Verified worker and object-storage restarts, active-write Spark and Kafka recovery, fresh-volume restore, the 100,000-row worker and refresh comparisons, and exact batch replay through ten million trips.
 - [x] Phase 10: Clean ARM64 setup, native AMD64 CI, simultaneous full-profile operation, and the shared TLS deployment are verified.
 
 See [verification results](docs/verification.md) for evidence and [acceptance roadmap](docs/roadmap.md) for the remaining requirements.
